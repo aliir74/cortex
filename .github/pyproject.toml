@@ -1,0 +1,5 @@
+[project]
+name = "repository-checks"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["pytest", "pytest-cov", "ruff", "ty", "pyyaml", "coverage"]
