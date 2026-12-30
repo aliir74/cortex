@@ -27,7 +27,7 @@ for file in "${shell[@]}"; do
 done
 echo "checking ${#python[@]} Python and ${#shell[@]} shell scripts"
 
-if grep -nE '#.*(noqa|(type|ty|pyright): *ignore|pragma: *no|shellcheck disable)' \
+if grep -niE '#.*(noqa|(type|ty|pyright):[[:space:]]*ignore|pragma[:[:space:]]*no|shellcheck[[:space:]]+disable)' \
   "${python[@]}" "${shell[@]}" | grep -v '^\.github/check\.sh:'; then
   echo "suppression comments are not allowed" >&2
   exit 1
