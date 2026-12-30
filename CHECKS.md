@@ -27,6 +27,8 @@ Tests are offline. Each one gets an empty home directory, a clean environment, b
 ## Limits
 
 - Shell coverage counts commands, not branches. No tool here measures shell branches.
+- A shell command counts as run when its name was logged within its statement's lines. Two uses of one command in a statement, or a name held in a variable, can hide a gap.
+- Tests run the scripts on Python 3.12. On 3.9 they are type checked and loaded, not tested.
 - ty has no type coverage metric. JSON from APIs is typed `dict[str, Any]`, so its values are unchecked.
 - `strip-heredocs.awk` and the JavaScript inside HTML templates are not linted or measured. The hook tests exercise the awk filter. Only the installers' text edits are tested for the templates.
 - API replies are canned, so a change in a live service will not fail these checks.
