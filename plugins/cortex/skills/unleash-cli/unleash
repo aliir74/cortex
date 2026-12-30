@@ -16,13 +16,18 @@ Profile "default" reads the unsuffixed pair; any other NAME reads
 UNLEASH_URL_<NAME> / UNLEASH_PAT_<NAME>.
 """
 
+from __future__ import annotations
+
 import argparse
+import contextlib
 import json
 import os
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
+from typing import Any, NoReturn
 
 ENV_FILE = os.path.expanduser("~/.unleash.env")
 TIMEOUT = 30
@@ -31,7 +36,7 @@ TIMEOUT = 30
 # ---------------------------------------------------------------- config
 
 
-def load_env_file():
+def load_env_file() -> None:
     if not os.path.exists(ENV_FILE):
         return
     with open(ENV_FILE) as fh:
@@ -43,26 +48,37 @@ def load_env_file():
             os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
 
 
-def resolve_target(profile, base_url_override=None):
+def resolve_target(
+    profile: str, base_url_override: str | None = None
+) -> tuple[str, str]:
     suffix = "" if profile == "default" else "_" + profile.upper().replace("-", "_")
     url = base_url_override or os.environ.get("UNLEASH_URL" + suffix)
     pat = os.environ.get("UNLEASH_PAT" + suffix)
     if not url:
-        die("no base URL for profile '%s'. Set UNLEASH_URL%s in %s or pass --base-url."
-            % (profile, suffix, ENV_FILE))
+        die(
+            f"no base URL for profile '{profile}'. Set UNLEASH_URL{suffix} in {ENV_FILE} or pass --base-url."
+        )
     if not pat:
-        die("no token for profile '%s'. Set UNLEASH_PAT%s in %s.\n"
+        die(
+            f"no token for profile '{profile}'. Set UNLEASH_PAT{suffix} in {ENV_FILE}.\n"
             "Generate one in the Unleash UI under Profile > Personal API tokens,\n"
             "or ask an admin for a service account token. A client/server SDK token\n"
             "(UNLEASH_SERVER_API_TOKEN) will NOT work against /api/admin."
-            % (profile, suffix, ENV_FILE))
+        )
     return url.rstrip("/"), pat
 
 
 # ---------------------------------------------------------------- http
 
 
-def request(method, path, base, token, query=None, body=None):
+def request(
+    method: str,
+    path: str,
+    base: str,
+    token: str,
+    query: dict[str, str | None] | None = None,
+    body: object = None,
+) -> dict[str, Any] | list[Any]:
     url = base + path
     if query:
         clean = {k: v for k, v in query.items() if v is not None}
@@ -85,29 +101,47 @@ def request(method, path, base, token, query=None, body=None):
                 return {"status": resp.status, "raw": raw}
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")
-        try:
+        # Not a JSON object: show the body as it came.
+        with contextlib.suppress(AttributeError, ValueError):
             parsed = json.loads(detail)
-            detail = parsed.get("message") or parsed.get("details") or json.dumps(parsed)
-        except Exception:
-            pass
+            detail = (
+                parsed.get("message") or parsed.get("details") or json.dumps(parsed)
+            )
         hint = ""
         if exc.code in (401, 403):
-            hint = ("\nHint: /api/admin needs a personal access token or service account "
-                    "token, not an SDK client token.")
-        die("HTTP %s on %s %s\n%s%s" % (exc.code, method, path, detail, hint))
+            hint = (
+                "\nHint: /api/admin needs a personal access token or service account "
+                "token, not an SDK client token."
+            )
+        die(f"HTTP {exc.code} on {method} {path}\n{detail}{hint}")
     except urllib.error.URLError as exc:
-        die("cannot reach %s: %s" % (base, exc.reason))
+        die(f"cannot reach {base}: {exc.reason}")
+
+
+def request_object(
+    method: str, path: str, base: str, token: str, body: object = None
+) -> dict[str, Any]:
+    """Send a request whose reply must be a JSON object."""
+    data = request(method, path, base, token, body=body)
+    if not isinstance(data, dict):
+        die(f"expected a JSON object from {method} {path}")
+    return data
 
 
 # ---------------------------------------------------------------- output
 
 
-def die(msg, code=1):
-    sys.stderr.write("unleash: %s\n" % msg)
+def die(msg: str, code: int = 1) -> NoReturn:
+    sys.stderr.write(f"unleash: {msg}\n")
     sys.exit(code)
 
 
-def emit(args, payload, rows=None, headers=None):
+def emit(
+    args: argparse.Namespace,
+    payload: object,
+    rows: Sequence[Sequence[object]] | None = None,
+    headers: Sequence[str] = (),
+) -> None:
     """Print JSON when --json or when there is no table view for this result."""
     if args.json or rows is None:
         json.dump(payload, sys.stdout, indent=2, sort_keys=False)
@@ -128,7 +162,7 @@ def emit(args, payload, rows=None, headers=None):
         print("  ".join(c.ljust(cols[i]) for i, c in enumerate(r)).rstrip())
 
 
-def emit_write(args, payload):
+def emit_write(args: argparse.Namespace, payload: object) -> None:
     """Write commands already print a human sentence; only add JSON when asked.
 
     Routing these through emit() with empty rows made it print "(no results)" after
@@ -139,58 +173,81 @@ def emit_write(args, payload):
         sys.stdout.write("\n")
 
 
-def env_summary(feature):
+def env_summary(feature: dict[str, Any]) -> str:
     """Compact 'production=on, dev=off' string from a feature's environments."""
     envs = feature.get("environments") or []
     parts = []
     for e in envs:
         name = e.get("name")
         state = "on" if e.get("enabled") else "off"
-        parts.append("%s=%s" % (name, state))
+        parts.append(f"{name}={state}")
     return ", ".join(parts)
 
 
 # ---------------------------------------------------------------- commands
 
 
-def cmd_whoami(args, base, token):
-    data = request("GET", "/api/admin/user", base, token)
-    user = data.get("user", data) if isinstance(data, dict) else data
+def cmd_whoami(args: argparse.Namespace, base: str, token: str) -> None:
+    data = request_object("GET", "/api/admin/user", base, token)
+    user = data.get("user", data)
     # /api/admin/user does not return rootRole, so derive the useful bit from the
     # permissions list instead: an ADMIN entry means a root admin token.
-    perms = data.get("permissions") or [] if isinstance(data, dict) else []
+    perms = data.get("permissions") or []
     names = {p.get("permission") for p in perms if isinstance(p, dict)}
     role = "ADMIN" if "ADMIN" in names else (user.get("accountType") or "user")
-    rows = [[user.get("id"), user.get("username") or user.get("email"),
-             user.get("name"), role, len(perms)]]
+    rows = [
+        [
+            user.get("id"),
+            user.get("username") or user.get("email"),
+            user.get("name"),
+            role,
+            len(perms),
+        ]
+    ]
     emit(args, data, rows, ["id", "username", "name", "access", "permissions"])
 
 
-def cmd_projects_list(args, base, token):
+def cmd_projects_list(args: argparse.Namespace, base: str, token: str) -> None:
     data = request("GET", "/api/admin/projects", base, token)
     projects = data.get("projects", data) if isinstance(data, dict) else data
-    rows = [[p.get("id"), p.get("name"), p.get("featureCount"), p.get("health")]
-            for p in projects]
+    rows = [
+        [p.get("id"), p.get("name"), p.get("featureCount"), p.get("health")]
+        for p in projects
+    ]
     emit(args, data, rows, ["id", "name", "flags", "health"])
 
 
-def cmd_envs_list(args, base, token):
+def cmd_envs_list(args: argparse.Namespace, base: str, token: str) -> None:
     data = request("GET", "/api/admin/environments", base, token)
     envs = data.get("environments", data) if isinstance(data, dict) else data
-    rows = [[e.get("name"), e.get("type"), "yes" if e.get("enabled") else "no",
-             e.get("sortOrder")] for e in envs]
+    rows = [
+        [
+            e.get("name"),
+            e.get("type"),
+            "yes" if e.get("enabled") else "no",
+            e.get("sortOrder"),
+        ]
+        for e in envs
+    ]
     emit(args, data, rows, ["name", "type", "enabled", "order"])
 
 
-def cmd_strategies_list(args, base, token):
+def cmd_strategies_list(args: argparse.Namespace, base: str, token: str) -> None:
     data = request("GET", "/api/admin/strategies", base, token)
     strats = data.get("strategies", data) if isinstance(data, dict) else data
-    rows = [[s.get("name"), s.get("title"), "yes" if s.get("deprecated") else "no",
-             (s.get("description") or "")[:60]] for s in strats]
+    rows = [
+        [
+            s.get("name"),
+            s.get("title"),
+            "yes" if s.get("deprecated") else "no",
+            (s.get("description") or "")[:60],
+        ]
+        for s in strats
+    ]
     emit(args, data, rows, ["name", "title", "deprecated", "description"])
 
 
-def cmd_flags_list(args, base, token):
+def cmd_flags_list(args: argparse.Namespace, base: str, token: str) -> None:
     query = {
         "query": args.query,
         "project": ("IS:" + args.project) if args.project else None,
@@ -202,56 +259,69 @@ def cmd_flags_list(args, base, token):
     }
     data = request("GET", "/api/admin/search/features", base, token, query=query)
     features = data.get("features", []) if isinstance(data, dict) else data
-    rows = [[f.get("name"), f.get("project"), f.get("type"),
-             "yes" if f.get("stale") else "no", env_summary(f)] for f in features]
+    rows = [
+        [
+            f.get("name"),
+            f.get("project"),
+            f.get("type"),
+            "yes" if f.get("stale") else "no",
+            env_summary(f),
+        ]
+        for f in features
+    ]
     emit(args, data, rows, ["name", "project", "type", "stale", "environments"])
 
 
-def cmd_flag_get(args, base, token):
-    path = "/api/admin/projects/%s/features/%s" % (
-        urllib.parse.quote(args.project), urllib.parse.quote(args.name))
-    data = request("GET", path, base, token)
-    rows = [[e.get("name"), "on" if e.get("enabled") else "off",
-             len(e.get("strategies") or []),
-             ", ".join(s.get("name", "") for s in (e.get("strategies") or []))]
-            for e in (data.get("environments") or [])]
+def cmd_flag_get(args: argparse.Namespace, base: str, token: str) -> None:
+    path = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features/{urllib.parse.quote(args.name)}"
+    data = request_object("GET", path, base, token)
+    rows = [
+        [
+            e.get("name"),
+            "on" if e.get("enabled") else "off",
+            len(e.get("strategies") or []),
+            ", ".join(s.get("name", "") for s in (e.get("strategies") or [])),
+        ]
+        for e in (data.get("environments") or [])
+    ]
     if not args.json:
-        print("name:        %s" % data.get("name"))
-        print("project:     %s" % data.get("project"))
-        print("type:        %s" % data.get("type"))
-        print("stale:       %s" % data.get("stale"))
+        print("name:        {}".format(data.get("name")))
+        print("project:     {}".format(data.get("project")))
+        print("type:        {}".format(data.get("type")))
+        print("stale:       {}".format(data.get("stale")))
         print("description: %s" % (data.get("description") or ""))
         print()
     emit(args, data, rows, ["environment", "state", "strategies", "strategy names"])
 
 
-def cmd_flag_create(args, base, token):
+def cmd_flag_create(args: argparse.Namespace, base: str, token: str) -> None:
     body = {"name": args.name, "type": args.type}
     if args.description:
         body["description"] = args.description
     if args.impression_data:
         body["impressionData"] = True
-    path = "/api/admin/projects/%s/features" % urllib.parse.quote(args.project)
-    data = request("POST", path, base, token, body=body)
+    path = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features"
+    data = request_object("POST", path, base, token, body=body)
     if not args.json:
-        print("created flag '%s' in project '%s' (type: %s)"
-              % (data.get("name", args.name), args.project, data.get("type", args.type)))
+        print(
+            "created flag '{}' in project '{}' (type: {})".format(
+                data.get("name", args.name), args.project, data.get("type", args.type)
+            )
+        )
         print("it is off in every environment until you toggle it.")
     emit_write(args, data)
 
 
-def cmd_flag_toggle(args, base, token):
+def cmd_flag_toggle(args: argparse.Namespace, base: str, token: str) -> None:
     state = "on" if args.on else "off"
-    path = "/api/admin/projects/%s/features/%s/environments/%s/%s" % (
-        urllib.parse.quote(args.project), urllib.parse.quote(args.name),
-        urllib.parse.quote(args.env), state)
+    path = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features/{urllib.parse.quote(args.name)}/environments/{urllib.parse.quote(args.env)}/{state}"
     data = request("POST", path, base, token)
     if not args.json:
-        print("%s: %s is now %s in '%s'" % (args.project, args.name, state, args.env))
+        print(f"{args.project}: {args.name} is now {state} in '{args.env}'")
     emit_write(args, data)
 
 
-def cmd_flag_rollout(args, base, token):
+def cmd_flag_rollout(args: argparse.Namespace, base: str, token: str) -> None:
     """Set a gradual rollout percentage on one environment.
 
     Updates the existing flexibleRollout strategy if there is exactly one,
@@ -259,62 +329,90 @@ def cmd_flag_rollout(args, base, token):
     """
     if not 0 <= args.percent <= 100:
         die("--percent must be between 0 and 100")
-    stem = "/api/admin/projects/%s/features/%s/environments/%s/strategies" % (
-        urllib.parse.quote(args.project), urllib.parse.quote(args.name),
-        urllib.parse.quote(args.env))
+    stem = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features/{urllib.parse.quote(args.name)}/environments/{urllib.parse.quote(args.env)}/strategies"
     existing = request("GET", stem, base, token)
-    strategies = existing if isinstance(existing, list) else existing.get("strategies", [])
+    strategies = (
+        existing if isinstance(existing, list) else existing.get("strategies", [])
+    )
     flexible = [s for s in strategies if s.get("name") == "flexibleRollout"]
-    params = {"rollout": str(args.percent), "stickiness": args.stickiness,
-              "groupId": args.group_id or args.name}
+    params = {
+        "rollout": str(args.percent),
+        "stickiness": args.stickiness,
+        "groupId": args.group_id or args.name,
+    }
     if len(flexible) > 1:
-        die("%s has %d flexibleRollout strategies in '%s'. Edit it in the UI, or use "
-            "'unleash api' to target one by id." % (args.name, len(flexible), args.env))
+        die(
+            f"{args.name} has {len(flexible)} flexibleRollout strategies in '{args.env}'. "
+            "Edit it in the UI, or use 'unleash api' to target one by id."
+        )
     if flexible:
         sid = flexible[0].get("id")
-        data = request("PUT", "%s/%s" % (stem, urllib.parse.quote(str(sid))), base, token,
-                       body={"name": "flexibleRollout", "parameters": params,
-                             "constraints": flexible[0].get("constraints", []),
-                             "segments": flexible[0].get("segments", [])})
+        data = request(
+            "PUT",
+            f"{stem}/{urllib.parse.quote(str(sid))}",
+            base,
+            token,
+            body={
+                "name": "flexibleRollout",
+                "parameters": params,
+                "constraints": flexible[0].get("constraints", []),
+                "segments": flexible[0].get("segments", []),
+            },
+        )
         action = "updated"
     else:
-        data = request("POST", stem, base, token,
-                       body={"name": "flexibleRollout", "parameters": params})
+        data = request(
+            "POST",
+            stem,
+            base,
+            token,
+            body={"name": "flexibleRollout", "parameters": params},
+        )
         action = "added"
     if not args.json:
-        print("%s flexibleRollout on %s in '%s': %d%% (stickiness: %s)"
-              % (action, args.name, args.env, args.percent, args.stickiness))
-        print("note: the flag must also be enabled in that environment to serve traffic.")
+        print(
+            f"{action} flexibleRollout on {args.name} in '{args.env}': {args.percent}% "
+            f"(stickiness: {args.stickiness})"
+        )
+        print(
+            "note: the flag must also be enabled in that environment to serve traffic."
+        )
     emit_write(args, data)
 
 
-def cmd_flag_strategies(args, base, token):
-    path = "/api/admin/projects/%s/features/%s/environments/%s/strategies" % (
-        urllib.parse.quote(args.project), urllib.parse.quote(args.name),
-        urllib.parse.quote(args.env))
+def cmd_flag_strategies(args: argparse.Namespace, base: str, token: str) -> None:
+    path = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features/{urllib.parse.quote(args.name)}/environments/{urllib.parse.quote(args.env)}/strategies"
     data = request("GET", path, base, token)
     strategies = data if isinstance(data, list) else data.get("strategies", [])
-    rows = [[s.get("id"), s.get("name"), s.get("title"),
-             json.dumps(s.get("parameters") or {})] for s in strategies]
+    rows = [
+        [
+            s.get("id"),
+            s.get("name"),
+            s.get("title"),
+            json.dumps(s.get("parameters") or {}),
+        ]
+        for s in strategies
+    ]
     emit(args, data, rows, ["id", "name", "title", "parameters"])
 
 
-def cmd_flag_archive(args, base, token):
-    path = "/api/admin/projects/%s/features/%s" % (
-        urllib.parse.quote(args.project), urllib.parse.quote(args.name))
+def cmd_flag_archive(args: argparse.Namespace, base: str, token: str) -> None:
+    path = f"/api/admin/projects/{urllib.parse.quote(args.project)}/features/{urllib.parse.quote(args.name)}"
     data = request("DELETE", path, base, token)
     if not args.json:
-        print("archived '%s' in project '%s'. It is recoverable from the archive."
-              % (args.name, args.project))
+        print(
+            f"archived '{args.name}' in project '{args.project}'. It is recoverable from the archive."
+        )
     emit_write(args, data)
 
 
-def cmd_events(args, base, token):
+def cmd_events(args: argparse.Namespace, base: str, token: str) -> None:
     # /api/admin/events takes only `project`. There is no server-side limit, so the
     # endpoint returns the whole log and --limit is applied here. Passing limit as a
     # query param would be silently ignored, which is worse than doing nothing.
-    data = request("GET", "/api/admin/events", base, token,
-                   query={"project": args.project})
+    data = request(
+        "GET", "/api/admin/events", base, token, query={"project": args.project}
+    )
     events = data.get("events", data) if isinstance(data, dict) else data
     total = len(events)
     try:
@@ -323,22 +421,35 @@ def cmd_events(args, base, token):
         die("--limit must be an integer")
     if limit > 0:
         events = events[:limit]
-    rows = [[e.get("id"), (e.get("createdAt") or "")[:19], e.get("type"),
-             e.get("createdBy"), e.get("featureName") or e.get("project") or ""]
-            for e in events]
+    rows = [
+        [
+            e.get("id"),
+            (e.get("createdAt") or "")[:19],
+            e.get("type"),
+            e.get("createdBy"),
+            e.get("featureName") or e.get("project") or "",
+        ]
+        for e in events
+    ]
     if not args.json and total > len(events):
-        sys.stderr.write("(showing %d of %d events; --limit 0 for all)\n"
-                         % (len(events), total))
-    emit(args, data if args.json else events, rows, ["id", "created", "type", "by", "target"])
+        sys.stderr.write(
+            f"(showing {len(events)} of {total} events; --limit 0 for all)\n"
+        )
+    emit(
+        args,
+        data if args.json else events,
+        rows,
+        ["id", "created", "type", "by", "target"],
+    )
 
 
-def cmd_api(args, base, token):
+def cmd_api(args: argparse.Namespace, base: str, token: str) -> None:
     body = None
     if args.data:
         try:
             body = json.loads(args.data)
         except json.JSONDecodeError as exc:
-            die("--data is not valid JSON: %s" % exc)
+            die(f"--data is not valid JSON: {exc}")
     path = args.path if args.path.startswith("/") else "/" + args.path
     data = request(args.method.upper(), path, base, token, body=body)
     json.dump(data, sys.stdout, indent=2)
@@ -348,12 +459,15 @@ def cmd_api(args, base, token):
 # ---------------------------------------------------------------- parser
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="unleash",
-        description="Non-interactive CLI for the Unleash Admin API.")
-    p.add_argument("--profile", default=os.environ.get("UNLEASH_PROFILE", "default"),
-                   help="instance profile from ~/.unleash.env (default: default)")
+        prog="unleash", description="Non-interactive CLI for the Unleash Admin API."
+    )
+    p.add_argument(
+        "--profile",
+        default=os.environ.get("UNLEASH_PROFILE", "default"),
+        help="instance profile from ~/.unleash.env (default: default)",
+    )
     p.add_argument("--base-url", help="override the profile's base URL")
     p.add_argument("--json", action="store_true", help="raw JSON instead of a table")
 
@@ -366,43 +480,64 @@ def build_parser():
 
     sub = p.add_subparsers(dest="command", required=True)
 
-    def with_project(sp, required=False):
-        sp.add_argument("--project", "-p",
-                        default=None if required else os.environ.get("UNLEASH_PROJECT", "default"),
-                        required=required, help="project id (default: default)")
+    def with_project(sp: argparse.ArgumentParser, required: bool = False) -> None:
+        sp.add_argument(
+            "--project",
+            "-p",
+            default=None if required else os.environ.get("UNLEASH_PROJECT", "default"),
+            required=required,
+            help="project id (default: default)",
+        )
 
-    sub.add_parser("whoami", parents=[_common], help="show the identity behind the current token"
-                   ).set_defaults(func=cmd_whoami)
+    sub.add_parser(
+        "whoami", parents=[_common], help="show the identity behind the current token"
+    ).set_defaults(func=cmd_whoami)
 
     pr = sub.add_parser("projects", help="project commands").add_subparsers(
-        dest="sub", required=True)
-    pr.add_parser("list", parents=[_common], help="list projects").set_defaults(func=cmd_projects_list)
+        dest="sub", required=True
+    )
+    pr.add_parser("list", parents=[_common], help="list projects").set_defaults(
+        func=cmd_projects_list
+    )
 
     ev = sub.add_parser("envs", help="environment commands").add_subparsers(
-        dest="sub", required=True)
-    ev.add_parser("list", parents=[_common], help="list environments").set_defaults(func=cmd_envs_list)
+        dest="sub", required=True
+    )
+    ev.add_parser("list", parents=[_common], help="list environments").set_defaults(
+        func=cmd_envs_list
+    )
 
     st = sub.add_parser("strategies", help="strategy type commands").add_subparsers(
-        dest="sub", required=True)
-    st.add_parser("list", parents=[_common], help="list available strategy types"
-                  ).set_defaults(func=cmd_strategies_list)
+        dest="sub", required=True
+    )
+    st.add_parser(
+        "list", parents=[_common], help="list available strategy types"
+    ).set_defaults(func=cmd_strategies_list)
 
     fl = sub.add_parser("flags", help="search across flags").add_subparsers(
-        dest="sub", required=True)
+        dest="sub", required=True
+    )
     fls = fl.add_parser("list", parents=[_common], help="search and list flags")
     fls.add_argument("--query", "-q", help="match on flag name or tag")
     fls.add_argument("--project", "-p", help="restrict to one project id")
-    fls.add_argument("--type", help="release, experiment, operational, kill-switch, permission")
+    fls.add_argument(
+        "--type", help="release, experiment, operational, kill-switch, permission"
+    )
     fls.add_argument("--tag", help="tag filter, for example 'simple:my-tag'")
     fls.add_argument("--limit", default="50", help="page size (default: 50)")
-    fls.add_argument("--sort-by", default="createdAt", help="sort field (default: createdAt)")
+    fls.add_argument(
+        "--sort-by", default="createdAt", help="sort field (default: createdAt)"
+    )
     fls.add_argument("--sort-order", default="desc", choices=["asc", "desc"])
     fls.set_defaults(func=cmd_flags_list)
 
     fg = sub.add_parser("flag", help="single flag commands").add_subparsers(
-        dest="sub", required=True)
+        dest="sub", required=True
+    )
 
-    g = fg.add_parser("get", parents=[_common], help="show one flag and its environments")
+    g = fg.add_parser(
+        "get", parents=[_common], help="show one flag and its environments"
+    )
     g.add_argument("name")
     with_project(g)
     g.set_defaults(func=cmd_flag_get)
@@ -410,13 +545,18 @@ def build_parser():
     c = fg.add_parser("create", parents=[_common], help="create a flag")
     c.add_argument("name")
     with_project(c)
-    c.add_argument("--type", default="release",
-                   choices=["release", "experiment", "operational", "kill-switch", "permission"])
+    c.add_argument(
+        "--type",
+        default="release",
+        choices=["release", "experiment", "operational", "kill-switch", "permission"],
+    )
     c.add_argument("--description")
     c.add_argument("--impression-data", action="store_true")
     c.set_defaults(func=cmd_flag_create)
 
-    t = fg.add_parser("toggle", parents=[_common], help="turn a flag on or off in one environment")
+    t = fg.add_parser(
+        "toggle", parents=[_common], help="turn a flag on or off in one environment"
+    )
     t.add_argument("name")
     with_project(t)
     t.add_argument("--env", "-e", required=True, help="environment name")
@@ -425,7 +565,9 @@ def build_parser():
     state.add_argument("--off", action="store_true")
     t.set_defaults(func=cmd_flag_toggle)
 
-    r = fg.add_parser("rollout", parents=[_common], help="set gradual rollout percentage")
+    r = fg.add_parser(
+        "rollout", parents=[_common], help="set gradual rollout percentage"
+    )
     r.add_argument("name")
     with_project(r)
     r.add_argument("--env", "-e", required=True)
@@ -434,7 +576,11 @@ def build_parser():
     r.add_argument("--group-id", help="rollout group id (default: the flag name)")
     r.set_defaults(func=cmd_flag_rollout)
 
-    s = fg.add_parser("strategies", parents=[_common], help="list a flag's strategies in one environment")
+    s = fg.add_parser(
+        "strategies",
+        parents=[_common],
+        help="list a flag's strategies in one environment",
+    )
     s.add_argument("name")
     with_project(s)
     s.add_argument("--env", "-e", required=True)
@@ -446,11 +592,15 @@ def build_parser():
     a.set_defaults(func=cmd_flag_archive)
 
     e = sub.add_parser("events", parents=[_common], help="recent audit events")
-    e.add_argument("--limit", default="25", help="rows to show, 0 for all (applied client-side)")
+    e.add_argument(
+        "--limit", default="25", help="rows to show, 0 for all (applied client-side)"
+    )
     e.add_argument("--project", "-p", help="restrict to one project id")
     e.set_defaults(func=cmd_events)
 
-    ap = sub.add_parser("api", parents=[_common], help="raw Admin API call (escape hatch)")
+    ap = sub.add_parser(
+        "api", parents=[_common], help="raw Admin API call (escape hatch)"
+    )
     ap.add_argument("method", help="GET, POST, PUT, PATCH, DELETE")
     ap.add_argument("path", help="for example /api/admin/projects")
     ap.add_argument("--data", "-d", help="JSON request body")
@@ -459,7 +609,7 @@ def build_parser():
     return p
 
 
-def main():
+def main() -> None:
     load_env_file()
     args = build_parser().parse_args()
     base, token = resolve_target(args.profile, args.base_url)

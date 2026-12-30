@@ -191,15 +191,24 @@ stripe reauth                         # re-consent OAuth permissions
 
 ```python
 import hmac, hashlib, json, time, urllib.request
+
+
 def fire(url, secret, event):
     payload = json.dumps(event, separators=(",", ":"))
     ts = int(time.time())
-    sig = hmac.new(secret.encode(), f"{ts}.{payload}".encode(), hashlib.sha256).hexdigest()
-    req = urllib.request.Request(url, data=payload.encode(), method="POST", headers={
-        "Content-Type": "application/json",
-        "Stripe-Signature": f"t={ts},v1={sig}",
-        "User-Agent": "Stripe/1.0 (+https://stripe.com/docs/webhooks)",
-    })
+    sig = hmac.new(
+        secret.encode(), f"{ts}.{payload}".encode(), hashlib.sha256
+    ).hexdigest()
+    req = urllib.request.Request(
+        url,
+        data=payload.encode(),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Stripe-Signature": f"t={ts},v1={sig}",
+            "User-Agent": "Stripe/1.0 (+https://stripe.com/docs/webhooks)",
+        },
+    )
     with urllib.request.urlopen(req) as r:
         return r.status, r.read().decode()
 ```

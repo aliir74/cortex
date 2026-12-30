@@ -11,15 +11,23 @@ Emits no deprecated Exa params (see exa-cli/SKILL.md for the blocklist). Reads E
 from env (the wrapper self-sources ~/.exa.env). exa-py is loaded by the wrapper via uv, so
 importing it here is expected.
 """
+
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import sys
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from exa_py import Exa
 
 SEARCH_TYPES = ["auto", "fast", "instant", "deep-lite", "deep", "deep-reasoning"]
 
 
-def get_client():
+def get_client() -> Exa:
     key = os.environ.get("EXA_API_KEY")
     if not key:
         sys.stderr.write(
@@ -31,12 +39,14 @@ def get_client():
     try:
         from exa_py import Exa
     except ImportError:
-        sys.stderr.write("exa_py not importable — run via the `exa` wrapper (uv run --with exa-py).\n")
+        sys.stderr.write(
+            "exa_py not importable — run via the `exa` wrapper (uv run --with exa-py).\n"
+        )
         sys.exit(2)
     return Exa(api_key=key)
 
 
-def _attr(obj, name, default=None):
+def _attr(obj: object, name: str, default: object = None) -> object:
     """Read an attribute or dict key defensively across SDK versions."""
     if obj is None:
         return default
@@ -45,7 +55,14 @@ def _attr(obj, name, default=None):
     return getattr(obj, name, default)
 
 
-def result_to_dict(r):
+def _items(value: object) -> Iterable[object]:
+    """Narrow an SDK list field, which may come from an attribute or a dict key."""
+    if not isinstance(value, Iterable):
+        raise TypeError(f"expected a list of results, got {type(value).__name__}")
+    return value
+
+
+def result_to_dict(r: object) -> dict[str, object]:
     return {
         "title": _attr(r, "title"),
         "url": _attr(r, "url"),
@@ -58,14 +75,16 @@ def result_to_dict(r):
     }
 
 
-def _clean(d):
+def _clean(d: dict[str, object]) -> dict[str, object]:
     """Drop None/empty values so JSON output stays compact."""
     return {k: v for k, v in d.items() if v not in (None, [], "", {})}
 
 
-def build_contents(mode, text_max, max_age_hours):
+def build_contents(
+    mode: str, text_max: int, max_age_hours: int | None
+) -> dict[str, Any]:
     """Contents block for /search — MUST be nested under `contents`."""
-    contents = {}
+    contents: dict[str, Any] = {}
     if mode == "highlights":
         contents["highlights"] = True
     elif mode == "text":
@@ -77,9 +96,9 @@ def build_contents(mode, text_max, max_age_hours):
     return contents
 
 
-def cmd_search(args):
+def cmd_search(args: argparse.Namespace) -> None:
     exa = get_client()
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "type": "deep" if args.deep else args.type,
         "num_results": args.num,
         "contents": build_contents(args.content, args.text_max, args.max_age_hours),
@@ -98,10 +117,17 @@ def cmd_search(args):
         res = exa.search(args.query, **kwargs)
     except TypeError:
         # Older SDKs put contents on a separate method; retry there.
+        legacy = _attr(exa, "search_and_contents")
+        if not callable(legacy):
+            raise
         contents = kwargs.pop("contents", {})
-        res = exa.search_and_contents(args.query, **{**kwargs, **contents})
+        res = legacy(args.query, **{**kwargs, **contents})
 
-    out = {"results": [_clean(result_to_dict(r)) for r in _attr(res, "results", [])]}
+    out = {
+        "results": [
+            _clean(result_to_dict(r)) for r in _items(_attr(res, "results", []))
+        ]
+    }
     output = _attr(res, "output")
     if output is not None:
         out["output"] = {
@@ -111,24 +137,26 @@ def cmd_search(args):
     emit(out, args)
 
 
-def cmd_answer(args):
+def cmd_answer(args: argparse.Namespace) -> None:
     exa = get_client()
-    kwargs = {"text": True}
+    kwargs: dict[str, Any] = {"text": True}
     if args.schema:
         with open(args.schema) as fh:
             kwargs["output_schema"] = json.load(fh)
     res = exa.answer(args.question, **kwargs)
     out = {
         "answer": _attr(res, "answer"),
-        "citations": [_clean(result_to_dict(c)) for c in (_attr(res, "citations", []) or [])],
+        "citations": [
+            _clean(result_to_dict(c)) for c in _items(_attr(res, "citations") or [])
+        ],
     }
     emit(out, args)
 
 
-def cmd_contents(args):
+def cmd_contents(args: argparse.Namespace) -> None:
     exa = get_client()
     # On /contents the retrieval params are TOP-LEVEL (opposite of /search).
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     if args.content == "text":
         kwargs["text"] = {"max_characters": args.text_max}
     else:
@@ -136,11 +164,15 @@ def cmd_contents(args):
     if args.max_age_hours is not None:
         kwargs["max_age_hours"] = args.max_age_hours
     res = exa.get_contents(args.urls, **kwargs)
-    out = {"results": [_clean(result_to_dict(r)) for r in _attr(res, "results", [])]}
+    out = {
+        "results": [
+            _clean(result_to_dict(r)) for r in _items(_attr(res, "results", []))
+        ]
+    }
     emit(out, args)
 
 
-def emit(out, args):
+def emit(out: dict[str, Any], args: argparse.Namespace) -> None:
     if args.human:
         for r in out.get("results", []):
             print(f"{r.get('title') or '(no title)'}\n  {r.get('url')}")
@@ -155,13 +187,21 @@ def emit(out, args):
         print(json.dumps(out, indent=2, default=str, ensure_ascii=False))
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="exa", description="Exa AI search CLI")
     # Shared flags usable after the subcommand: `exa search q --json`.
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--human", action="store_true", help="compact human output instead of JSON")
-    common.add_argument("--json", action="store_true", help="JSON output (default; accepted for clarity)")
-    p.add_argument("--human", action="store_true", help="compact human output instead of JSON")
+    common.add_argument(
+        "--human", action="store_true", help="compact human output instead of JSON"
+    )
+    common.add_argument(
+        "--json",
+        action="store_true",
+        help="JSON output (default; accepted for clarity)",
+    )
+    p.add_argument(
+        "--human", action="store_true", help="compact human output instead of JSON"
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("search", help="find pages (neural/keyword)", parents=[common])
@@ -169,7 +209,9 @@ def build_parser():
     s.add_argument("--type", default="auto", choices=SEARCH_TYPES)
     s.add_argument("--deep", action="store_true", help="shortcut for --type deep")
     s.add_argument("--num", type=int, default=10)
-    s.add_argument("--content", default="highlights", choices=["highlights", "text", "summary"])
+    s.add_argument(
+        "--content", default="highlights", choices=["highlights", "text", "summary"]
+    )
     s.add_argument("--text-max", type=int, default=8000, dest="text_max")
     s.add_argument("--include-domains", nargs="+", dest="include_domains")
     s.add_argument("--exclude-domains", nargs="+", dest="exclude_domains")
@@ -178,12 +220,18 @@ def build_parser():
     s.add_argument("--system-prompt", dest="system_prompt")
     s.set_defaults(func=cmd_search)
 
-    a = sub.add_parser("answer", help="grounded answer with citations", parents=[common])
+    a = sub.add_parser(
+        "answer", help="grounded answer with citations", parents=[common]
+    )
     a.add_argument("question")
     a.add_argument("--schema", help="path to a JSON file with an outputSchema")
-    a.set_defaults(func=cmd_answer, content="highlights", text_max=8000, max_age_hours=None)
+    a.set_defaults(
+        func=cmd_answer, content="highlights", text_max=8000, max_age_hours=None
+    )
 
-    c = sub.add_parser("contents", help="extract content for known URLs", parents=[common])
+    c = sub.add_parser(
+        "contents", help="extract content for known URLs", parents=[common]
+    )
     c.add_argument("urls", nargs="+")
     c.add_argument("--content", default="highlights", choices=["highlights", "text"])
     c.add_argument("--text-max", type=int, default=8000, dest="text_max")
@@ -193,7 +241,7 @@ def build_parser():
     return p
 
 
-def main():
+def main() -> None:
     args = build_parser().parse_args()
     args.func(args)
 

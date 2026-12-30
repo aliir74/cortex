@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Cortex is a **Claude Code plugin** — a collection of skills (markdown-based automation instructions) and hooks (permission gates) distributed via the Claude Code plugin marketplace. There is no build system, no compiled code, and no test suite. The artifacts are SKILL.md files and hook configurations.
+Cortex is a **Claude Code plugin** — a collection of skills (markdown-based automation instructions) and hooks (permission gates) distributed via the Claude Code plugin marketplace. There is no build system and no compiled code. The artifacts are SKILL.md files, hook configurations and small helper scripts. The scripts are linted, typed and tested: run `bash .github/check.sh` before pushing (scope and rules in `CHECKS.md`).
 
 ## Repository Structure
 

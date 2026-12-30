@@ -18,6 +18,9 @@ Commands:
 Accepts either a bare file key or a full figma.com URL, and node ids in either
 `16148-59` or `16148:59` form.
 """
+
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -26,11 +29,13 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
+from typing import Any
 
 API = "https://api.figma.com/v1"
 
 
-def load_token():
+def load_token() -> str:
     tok = os.environ.get("FIGMA_TOKEN")
     if tok:
         return tok.strip()
@@ -51,7 +56,7 @@ def load_token():
     )
 
 
-def api_get(path, params=None):
+def api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     url = f"{API}{path}"
     if params:
         url += "?" + urllib.parse.urlencode(params)
@@ -66,7 +71,7 @@ def api_get(path, params=None):
         sys.exit(f"Network error reaching Figma: {e}")
 
 
-def parse_file_key(s):
+def parse_file_key(s: str) -> str:
     """Accept a bare key or a full figma URL (/design/<key>/... or /file/<key>/...)."""
     m = re.search(r"figma\.com/(?:design|file|proto)/([A-Za-z0-9]+)", s)
     if m:
@@ -74,24 +79,30 @@ def parse_file_key(s):
     return s.strip()
 
 
-def norm_node(n):
+def norm_node(n: str) -> str:
     """Normalize a node id to the API's colon form; leave URLs' dash form aside."""
     return n.replace("-", ":", 1) if re.match(r"^\d+-\d+$", n) else n
 
 
-def cmd_whoami(a):
+def cmd_whoami(_a: argparse.Namespace) -> None:
     me = api_get("/me")
     print(json.dumps(me, indent=2, ensure_ascii=False))
 
 
-def _walk(node, depth, indent, show_text, out):
+def _walk(
+    node: dict[str, Any],
+    depth: int | None,
+    indent: int,
+    show_text: bool,
+    out: list[str],
+) -> None:
     name = node.get("name", "?")
     ntype = node.get("type", "?")
     nid = node.get("id", "")
     line = f"{'  ' * indent}- {name}  [{ntype}] {nid}"
     if show_text and ntype == "TEXT" and node.get("characters"):
         txt = node["characters"].replace("\n", " ⏎ ")
-        line += f'  «{txt[:120]}»'
+        line += f"  «{txt[:120]}»"
     out.append(line)
     if depth is not None and indent >= depth:
         return
@@ -99,11 +110,11 @@ def _walk(node, depth, indent, show_text, out):
         _walk(c, depth, indent + 1, show_text, out)
 
 
-def cmd_tree(a):
+def cmd_tree(a: argparse.Namespace) -> None:
     key = parse_file_key(a.file)
     if a.node:
         nid = norm_node(a.node)
-        params = {"ids": nid}
+        params: dict[str, Any] = {"ids": nid}
         if a.depth is not None:
             params["depth"] = a.depth
         data = api_get(f"/files/{key}/nodes", params)
@@ -114,22 +125,24 @@ def cmd_tree(a):
             params["depth"] = a.depth
         data = api_get(f"/files/{key}", params)
         roots = [data["document"]]
-    out = []
+    out: list[str] = []
     for root in roots:
         _walk(root, a.depth, 0, a.text, out)
     print("\n".join(out) if out else "(no nodes returned)")
 
 
-def cmd_nodes(a):
+def cmd_nodes(a: argparse.Namespace) -> None:
     key = parse_file_key(a.file)
     ids = ",".join(norm_node(n) for n in a.node)
-    params = {"ids": ids}
+    params: dict[str, Any] = {"ids": ids}
     if a.depth is not None:
         params["depth"] = a.depth
-    print(json.dumps(api_get(f"/files/{key}/nodes", params), indent=2, ensure_ascii=False))
+    print(
+        json.dumps(api_get(f"/files/{key}/nodes", params), indent=2, ensure_ascii=False)
+    )
 
 
-def cmd_file(a):
+def cmd_file(a: argparse.Namespace) -> None:
     key = parse_file_key(a.file)
     params = {}
     if a.depth is not None:
@@ -137,7 +150,7 @@ def cmd_file(a):
     print(json.dumps(api_get(f"/files/{key}", params), indent=2, ensure_ascii=False))
 
 
-def cmd_image(a):
+def cmd_image(a: argparse.Namespace) -> None:
     key = parse_file_key(a.file)
     ids = [norm_node(n) for n in a.node]
     params = {"ids": ",".join(ids), "scale": a.scale, "format": a.format}
@@ -158,32 +171,42 @@ def cmd_image(a):
                 f.write(r.read())
             saved.append(dest)
             print(dest)
-        except Exception as e:
+        except (OSError, ValueError, HTTPException) as e:
             print(f"  download failed for {nid}: {e}", file=sys.stderr)
     if not saved:
         sys.exit("No images downloaded.")
 
 
-def main():
-    p = argparse.ArgumentParser(prog="figma", description="Read Figma design files via the REST API.")
+def main() -> None:
+    p = argparse.ArgumentParser(
+        prog="figma", description="Read Figma design files via the REST API."
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sp = sub.add_parser("whoami"); sp.set_defaults(fn=cmd_whoami)
+    sp = sub.add_parser("whoami")
+    sp.set_defaults(fn=cmd_whoami)
 
     sp = sub.add_parser("tree")
-    sp.add_argument("file"); sp.add_argument("node", nargs="?")
-    sp.add_argument("--depth", type=int); sp.add_argument("--text", action="store_true")
+    sp.add_argument("file")
+    sp.add_argument("node", nargs="?")
+    sp.add_argument("--depth", type=int)
+    sp.add_argument("--text", action="store_true")
     sp.set_defaults(fn=cmd_tree)
 
     sp = sub.add_parser("nodes")
-    sp.add_argument("file"); sp.add_argument("node", nargs="+")
-    sp.add_argument("--depth", type=int); sp.set_defaults(fn=cmd_nodes)
+    sp.add_argument("file")
+    sp.add_argument("node", nargs="+")
+    sp.add_argument("--depth", type=int)
+    sp.set_defaults(fn=cmd_nodes)
 
     sp = sub.add_parser("file")
-    sp.add_argument("file"); sp.add_argument("--depth", type=int); sp.set_defaults(fn=cmd_file)
+    sp.add_argument("file")
+    sp.add_argument("--depth", type=int)
+    sp.set_defaults(fn=cmd_file)
 
     sp = sub.add_parser("image")
-    sp.add_argument("file"); sp.add_argument("node", nargs="+")
+    sp.add_argument("file")
+    sp.add_argument("node", nargs="+")
     sp.add_argument("--scale", type=float, default=2.0)
     sp.add_argument("--format", choices=["png", "svg", "pdf"], default="png")
     sp.add_argument("-o", default=".")

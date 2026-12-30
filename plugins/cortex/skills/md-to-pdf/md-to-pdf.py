@@ -8,6 +8,7 @@ duplicate title block or smushed header.
 Usage:
     md-to-pdf.py INPUT.md [OUTPUT.pdf]
 """
+
 from __future__ import annotations
 
 import os
@@ -28,7 +29,13 @@ def find_chrome() -> str | None:
     env = os.environ.get("CHROME_PATH")
     if env:
         return env if Path(env).exists() else None
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
+    for name in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+    ):
         found = shutil.which(name)
         if found:
             return found
@@ -86,7 +93,10 @@ def main() -> int:
         return 1
     chrome = find_chrome()
     if not chrome:
-        print("Chrome/Chromium not found. Set CHROME_PATH to the browser binary.", file=sys.stderr)
+        print(
+            "Chrome/Chromium not found. Set CHROME_PATH to the browser binary.",
+            file=sys.stderr,
+        )
         return 1
 
     text = input_path.read_text()

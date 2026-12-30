@@ -1,0 +1,8 @@
+[environment]
+python-version = "3.9"
+root = ["tests"]
+
+[rules]
+missing-type-argument = "error"
+possibly-missing-import = "error"
+blanket-ignore-comment = "error"

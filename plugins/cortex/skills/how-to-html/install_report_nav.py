@@ -22,7 +22,15 @@ heuristic and reports only: it never edits, never blocks, and a false negative o
 unusual but valid report is expected. It exists so a structural rule has a cheap check
 rather than relying on memory.
 """
-import argparse, re, sys, pathlib, tempfile
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import re
+import sys
+import tempfile
+from collections.abc import Sequence
 
 CANON = pathlib.Path(__file__).parent / "templates/report-nav.html"
 MARK = "report-nav:installed"
@@ -36,24 +44,38 @@ DEFAULT_ALIASES = {
 SPINE_SIGNALS = {
     "middle marker": [r"<!--\s*report-middle:\s*\w+"],
     "orientation": [r'class="[^"]*\borient\b', r'class="[^"]*\bkicker\b'],
-    "two-minute": [r'class="[^"]*\btwo-minute\b', r'class="[^"]*\btldr\b',
-                   r">\s*(Two-minute|In two minutes|The short version)"],
-    "actions": [r'class="[^"]*\bactions\b', r">\s*(What you need to do|Actions|What's left for you)"],
+    "two-minute": [
+        r'class="[^"]*\btwo-minute\b',
+        r'class="[^"]*\btldr\b',
+        r">\s*(Two-minute|In two minutes|The short version)",
+    ],
+    "actions": [
+        r'class="[^"]*\bactions\b',
+        r">\s*(What you need to do|Actions|What's left for you)",
+    ],
 }
 
 
-def blocks():
+def template_block(pattern: str, text: str) -> str:
+    """Return the block a pattern captures, or fail loudly on a broken template."""
+    m = re.search(pattern, text, re.DOTALL)
+    if m is None:
+        raise ValueError(f"{CANON.name}: no match for {pattern!r}")
+    return m.group(1)
+
+
+def blocks() -> tuple[str, str, str]:
     s = CANON.read_text()
-    style = re.search(r"<style>(.*?)</style>", s[s.index("1. STYLE"):], re.S).group(1)
+    style = template_block(r"<style>(.*?)</style>", s[s.index("1. STYLE") :])
     j, k = s.index("2. MARKUP"), s.index("3. SCRIPT")
     markup = s[j:k]
-    markup = markup[markup.index("-->") + 3:]
-    markup = markup[:markup.rindex("<!--")].strip()
-    script = re.search(r"<script>(.*?)</script>", s[k:], re.S).group(1)
+    markup = markup[markup.index("-->") + 3 :]
+    markup = markup[: markup.rindex("<!--")].strip()
+    script = template_block(r"<script>(.*?)</script>", s[k:])
     return style, markup, script
 
 
-def alias_css(pairs):
+def alias_css(pairs: dict[str, str]) -> str:
     if not pairs:
         return ""
     light, dark = [], []
@@ -62,22 +84,39 @@ def alias_css(pairs):
         light.append(f"  --{name}: {val};")
         if name == "rule-2":
             dark.append(f"  --{name}: rgba(255,255,255,0.20);")
-    out = ["/* Report nav token aliases: the layer expects the scaffold section 1 names. */",
-           ":root {", *light, "}"]
+    out = [
+        "/* Report nav token aliases: the layer expects the scaffold section 1 names. */",
+        ":root {",
+        *light,
+        "}",
+    ]
     if dark:
-        out += ["@media (prefers-color-scheme: dark) {", "  :root {",
-                *["  " + d for d in dark], "  }", "}"]
+        out += [
+            "@media (prefers-color-scheme: dark) {",
+            "  :root {",
+            *["  " + d for d in dark],
+            "  }",
+            "}",
+        ]
     return "\n".join(out) + "\n"
 
 
-def audit_spine(src):
+def audit_spine(src: str) -> list[str]:
     """Report which spine parts look absent. Heuristic, report-only."""
-    missing = [name for name, pats in SPINE_SIGNALS.items()
-               if not any(re.search(p, src, re.I) for p in pats)]
+    missing = [
+        name
+        for name, pats in SPINE_SIGNALS.items()
+        if not any(re.search(p, src, re.IGNORECASE) for p in pats)
+    ]
     return missing
 
 
-def install(target, section_root=None, heading=None, aliases_in=()):
+def install(
+    target: str | pathlib.Path,
+    section_root: str | None = None,
+    heading: str | None = None,
+    aliases_in: Sequence[str] = (),
+) -> tuple[int, str]:
     p = pathlib.Path(target)
     src = p.read_text()
     if MARK in src or 'id="rnav"' in src:
@@ -87,11 +126,19 @@ def install(target, section_root=None, heading=None, aliases_in=()):
 
     style, markup, script = blocks()
     if section_root:
-        script = re.sub(r'const SECTION_ROOT = "[^"]*";',
-                        'const SECTION_ROOT = "%s";' % section_root, script, count=1)
+        script = re.sub(
+            r'const SECTION_ROOT = "[^"]*";',
+            f'const SECTION_ROOT = "{section_root}";',
+            script,
+            count=1,
+        )
     if heading:
-        script = re.sub(r'const HEADING = "[^"]*";',
-                        'const HEADING = "%s";' % heading, script, count=1)
+        script = re.sub(
+            r'const HEADING = "[^"]*";',
+            f'const HEADING = "{heading}";',
+            script,
+            count=1,
+        )
 
     aliases = dict(DEFAULT_ALIASES)
     for item in aliases_in:
@@ -111,8 +158,10 @@ def install(target, section_root=None, heading=None, aliases_in=()):
     i = src.rindex("</body>")
     src = src[:i] + "\n" + markup + "\n\n<script>\n" + script + "</script>\n" + src[i:]
     p.write_text(src)
-    return 0, (f"{p.name}: report nav installed "
-               f"(section-root={section_root or '.container'}, heading={heading or 'h2'})")
+    return 0, (
+        f"{p.name}: report nav installed "
+        f"(section-root={section_root or '.container'}, heading={heading or 'h2'})"
+    )
 
 
 SELF_TEST_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</title>
@@ -120,10 +169,10 @@ SELF_TEST_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>t</t
 <h2>One</h2><h2>Two</h2><h2>Three</h2></div></body></html>"""
 
 
-def self_test():
+def self_test() -> int:
     ok = True
 
-    def check(label, cond):
+    def check(label: str, cond: bool) -> None:
         nonlocal ok
         print(f"  {'PASS' if cond else 'FAIL'}  {label}")
         ok = ok and cond
@@ -133,7 +182,7 @@ def self_test():
         f = pathlib.Path(d) / "t.html"
         f.write_text(SELF_TEST_PAGE)
 
-        code, msg = install(f, section_root=".container", heading="h2")
+        code, _msg = install(f, section_root=".container", heading="h2")
         check("first install exits 0", code == 0)
         s = f.read_text()
         check("style block spliced", MARK in s and ".rnav {" in s)
@@ -148,8 +197,10 @@ def self_test():
         check("second install refused", code2 == 1)
         check("file unchanged after refusal", f.read_text() == s)
 
-        code3, _ = install(f, section_root=".main", heading="h3")
-        check("refusal is not partial (no second marker)", f.read_text().count(MARK) == 1)
+        _code3, _ = install(f, section_root=".main", heading="h3")
+        check(
+            "refusal is not partial (no second marker)", f.read_text().count(MARK) == 1
+        )
 
         g = pathlib.Path(d) / "custom.html"
         g.write_text(SELF_TEST_PAGE)
@@ -160,23 +211,36 @@ def self_test():
         check("alias emitted", "--paper: var(--card);" in gs)
 
         check("spine audit flags a bare page", len(audit_spine(SELF_TEST_PAGE)) == 4)
-        full = ('<!-- report-middle: verdict --><p class="orient">x</p>'
-                '<div class="two-minute">y</div><div class="actions">z</div>')
+        full = (
+            '<!-- report-middle: verdict --><p class="orient">x</p>'
+            '<div class="two-minute">y</div><div class="actions">z</div>'
+        )
         check("spine audit passes a conforming page", audit_spine(full) == [])
 
     print("self-test:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
 
-def main():
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("target", nargs="?")
-    ap.add_argument("--section-root", help="CSS selector holding the sections (default .container)")
-    ap.add_argument("--heading", help="heading selector counted as a section (default h2)")
-    ap.add_argument("--alias", action="append", default=[],
-                    help="token=value, e.g. paper=--card or accent=#5e5ce6")
-    ap.add_argument("--check", action="store_true",
-                    help="report install status and audit the narrative spine; changes nothing")
+    ap.add_argument(
+        "--section-root", help="CSS selector holding the sections (default .container)"
+    )
+    ap.add_argument(
+        "--heading", help="heading selector counted as a section (default h2)"
+    )
+    ap.add_argument(
+        "--alias",
+        action="append",
+        default=[],
+        help="token=value, e.g. paper=--card or accent=#5e5ce6",
+    )
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="report install status and audit the narrative spine; changes nothing",
+    )
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
 
@@ -194,7 +258,9 @@ def main():
         missing = audit_spine(src)
         if missing:
             print(f"{p.name}: spine audit, no signal found for: {', '.join(missing)}")
-            print("  (heuristic and report-only; an unusual but valid report can trip it)")
+            print(
+                "  (heuristic and report-only; an unusual but valid report can trip it)"
+            )
         else:
             print(f"{p.name}: spine audit, all parts present")
         return 0

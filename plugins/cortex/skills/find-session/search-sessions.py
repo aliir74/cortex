@@ -1,17 +1,42 @@
 #!/usr/bin/env python3
 """Search Claude Code session JSONL files for conversations matching keywords."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import re
 from datetime import datetime
 from pathlib import Path
-
+from typing import TypedDict
 
 CLAUDE_DIR = Path.home() / ".claude" / "projects"
 
 
-def get_project_dirs():
+class Message(TypedDict):
+    """One user or assistant text message."""
+
+    role: str
+    text: str
+
+
+class Session(TypedDict):
+    """One matching session."""
+
+    session_id: str
+    timestamp: str
+    project: str
+    cwd: str
+    match_count: int
+    first_message: str
+    matches: list[Message]
+    mtime: float
+    file: str
+    is_worktree: bool
+    worktree_name: str
+
+
+def get_project_dirs() -> list[Path]:
     """Return all project directories under ~/.claude/projects."""
     if not CLAUDE_DIR.exists():
         return []
@@ -23,9 +48,9 @@ def decode_project_name(dirname: str) -> str:
     return dirname.replace("-", "/")
 
 
-def extract_messages(filepath: Path, role_filter=None):
+def extract_messages(filepath: Path, role_filter: str | None = None) -> list[Message]:
     """Extract user/assistant text messages from a JSONL session file."""
-    messages = []
+    messages: list[Message] = []
     try:
         with open(filepath) as f:
             for line in f:
@@ -48,11 +73,13 @@ def extract_messages(filepath: Path, role_filter=None):
                     for c in content:
                         if isinstance(c, dict) and c.get("type") == "text":
                             t = c.get("text", "")
-                            if "<system-reminder>" not in t and "<system>" not in t[:50]:
+                            if (
+                                "<system-reminder>" not in t
+                                and "<system>" not in t[:50]
+                            ):
                                 texts.append(t)
-                elif isinstance(content, str):
-                    if "<system-reminder>" not in content:
-                        texts.append(content)
+                elif isinstance(content, str) and "<system-reminder>" not in content:
+                    texts.append(content)
 
                 if texts:
                     messages.append({"role": msg_type, "text": " ".join(texts)})
@@ -70,7 +97,9 @@ def get_session_timestamp(filepath: Path) -> str:
                     msg = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                ts = msg.get("timestamp") or msg.get("snapshot", {}).get("timestamp", "")
+                ts = msg.get("timestamp") or msg.get("snapshot", {}).get(
+                    "timestamp", ""
+                )
                 if ts:
                     try:
                         dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
@@ -99,7 +128,12 @@ def get_session_cwd(filepath: Path) -> str:
     return ""
 
 
-def search_session(filepath: Path, patterns: list, role_filter=None, match_all=False):
+def search_session(
+    filepath: Path,
+    patterns: list[str],
+    role_filter: str | None = None,
+    match_all: bool = False,
+) -> list[Message]:
     """Return the messages in a session that match the keyword patterns."""
     messages = extract_messages(filepath, role_filter)
     if not messages:
@@ -118,9 +152,11 @@ def first_user_message(filepath: Path) -> str:
     return "(no user messages)"
 
 
-def worktree_info(proj_dir: Path, cwd: str):
+def worktree_info(proj_dir: Path, cwd: str) -> tuple[bool, str]:
     """Return (is_worktree, worktree_name) for a session."""
-    is_worktree = "worktree" in proj_dir.name.lower() or (cwd and ".claude/worktrees/" in cwd)
+    is_worktree = "worktree" in proj_dir.name.lower() or (
+        cwd and ".claude/worktrees/" in cwd
+    )
     name = ""
     if cwd and ".claude/worktrees/" in cwd:
         name = cwd.split(".claude/worktrees/", 1)[1].rstrip("/").split("/")[0]
@@ -129,7 +165,7 @@ def worktree_info(proj_dir: Path, cwd: str):
     return bool(is_worktree), name
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Search Claude Code sessions for conversations matching keywords.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -144,16 +180,44 @@ Examples:
   %(prog)s --list-projects               # List all projects with session counts
         """,
     )
-    parser.add_argument("keywords", nargs="*", help="Keywords to search for (regex supported)")
-    parser.add_argument("--all", action="store_true", help="Require ALL keywords to match (default: any)")
-    parser.add_argument("--project", "-p", help="Filter by project name (substring match)")
-    parser.add_argument("--after", help="Only sessions modified after this date (YYYY-MM-DD)")
-    parser.add_argument("--before", help="Only sessions modified before this date (YYYY-MM-DD)")
-    parser.add_argument("--user-only", "-u", action="store_true", help="Only search user messages")
-    parser.add_argument("--limit", "-n", type=int, default=10, help="Max results (default: 10)")
-    parser.add_argument("--context", "-c", type=int, default=0, help="Show N surrounding messages for context")
-    parser.add_argument("--verbose", "-v", action="store_true", help="Show matching message snippets")
-    parser.add_argument("--list-projects", action="store_true", help="List all projects and session counts")
+    parser.add_argument(
+        "keywords", nargs="*", help="Keywords to search for (regex supported)"
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Require ALL keywords to match (default: any)",
+    )
+    parser.add_argument(
+        "--project", "-p", help="Filter by project name (substring match)"
+    )
+    parser.add_argument(
+        "--after", help="Only sessions modified after this date (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--before", help="Only sessions modified before this date (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--user-only", "-u", action="store_true", help="Only search user messages"
+    )
+    parser.add_argument(
+        "--limit", "-n", type=int, default=10, help="Max results (default: 10)"
+    )
+    parser.add_argument(
+        "--context",
+        "-c",
+        type=int,
+        default=0,
+        help="Show N surrounding messages for context",
+    )
+    parser.add_argument(
+        "--verbose", "-v", action="store_true", help="Show matching message snippets"
+    )
+    parser.add_argument(
+        "--list-projects",
+        action="store_true",
+        help="List all projects and session counts",
+    )
 
     args = parser.parse_args()
 
@@ -161,7 +225,9 @@ Examples:
         for proj_dir in get_project_dirs():
             sessions = list(proj_dir.glob("*.jsonl"))
             if sessions:
-                print(f"  {len(sessions):3d} sessions  {decode_project_name(proj_dir.name)}")
+                print(
+                    f"  {len(sessions):3d} sessions  {decode_project_name(proj_dir.name)}"
+                )
         return
 
     if not args.keywords:
@@ -169,10 +235,14 @@ Examples:
         return
 
     role_filter = "user" if args.user_only else None
-    after_ts = datetime.strptime(args.after, "%Y-%m-%d").timestamp() if args.after else None
-    before_ts = datetime.strptime(args.before, "%Y-%m-%d").timestamp() if args.before else None
+    after_ts = (
+        datetime.strptime(args.after, "%Y-%m-%d").timestamp() if args.after else None
+    )
+    before_ts = (
+        datetime.strptime(args.before, "%Y-%m-%d").timestamp() if args.before else None
+    )
 
-    results = []
+    results: list[Session] = []
     for proj_dir in get_project_dirs():
         if args.project and args.project.lower() not in proj_dir.name.lower():
             continue
@@ -191,19 +261,21 @@ Examples:
 
             cwd = get_session_cwd(session_file)
             is_worktree, worktree_name = worktree_info(proj_dir, cwd)
-            results.append({
-                "session_id": session_file.stem,
-                "timestamp": get_session_timestamp(session_file),
-                "project": decode_project_name(proj_dir.name),
-                "cwd": cwd,
-                "match_count": len(matches),
-                "first_message": first_user_message(session_file),
-                "matches": matches,
-                "mtime": mtime,
-                "file": str(session_file),
-                "is_worktree": is_worktree,
-                "worktree_name": worktree_name,
-            })
+            results.append(
+                {
+                    "session_id": session_file.stem,
+                    "timestamp": get_session_timestamp(session_file),
+                    "project": decode_project_name(proj_dir.name),
+                    "cwd": cwd,
+                    "match_count": len(matches),
+                    "first_message": first_user_message(session_file),
+                    "matches": matches,
+                    "mtime": mtime,
+                    "file": str(session_file),
+                    "is_worktree": is_worktree,
+                    "worktree_name": worktree_name,
+                }
+            )
 
     results.sort(key=lambda r: r["mtime"], reverse=True)
 
@@ -247,7 +319,9 @@ Examples:
         else:
             print(f"   Resume: claude --resume {r['session_id']}")
         if r["is_worktree"]:
-            print("   WARNING: worktree session, resume may fail if the worktree was cleaned up")
+            print(
+                "   WARNING: worktree session, resume may fail if the worktree was cleaned up"
+            )
         print()
 
 

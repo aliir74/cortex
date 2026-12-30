@@ -64,12 +64,12 @@ from dataclasses import dataclass
 # (`.chart text { font-family: var(--mono) }`); mono glyphs are ~0.6em wide.
 # The skill's own constant is 6.5 units at font-size 11 == 0.59. Use 0.6.
 CHAR_W = 0.60
-ASCENT = 0.80   # text rises this fraction of font-size above the baseline
+ASCENT = 0.80  # text rises this fraction of font-size above the baseline
 DESCENT = 0.22  # ...and drops this fraction below it
-EPS = 1.0       # tolerance in user units before something counts as "outside"
+EPS = 1.0  # tolerance in user units before something counts as "outside"
 STROKE_PAD = 1.0  # half a typical stroke spilling past a shape edge
-DEFAULT_FS = 11.0       # `.chart text` default font-size
-TITLE_FS = 12.0         # `.chart .chart-title` font-size
+DEFAULT_FS = 11.0  # `.chart text` default font-size
+TITLE_FS = 12.0  # `.chart .chart-title` font-size
 # A rect this many times larger (by area) than a text label's own box is treated
 # as a "panel" (card / background container). A label that straddles a panel's
 # border is flagged. 6x is conservative: bar/segment rects that snugly hold their
@@ -88,21 +88,33 @@ ATTACH_SAME = 4.0
 # rects are smaller), container rects (ones that fully enclose another rect) never
 # count, and a dashed connector is the documented escape hatch, so it is skipped.
 NODE_MIN = 20.0
-ENDPOINT_TOL = 3.0     # an end within this many units of a rect makes it an endpoint node
-BEHIND_SHRINK = 2.0    # shrink the node box so a grazing segment is not a crossing
+ENDPOINT_TOL = 3.0  # an end within this many units of a rect makes it an endpoint node
+BEHIND_SHRINK = 2.0  # shrink the node box so a grazing segment is not a crossing
 # Class 7 (corridor): two parallel segments from different connectors closer than
 # CORRIDOR_MIN across, overlapping by more than CORRIDOR_OVERLAP along the axis.
 CORRIDOR_MIN = 8.0
 CORRIDOR_OVERLAP = 8.0
 
 # Stable class ids, so the hook's block message and charts.md recipes line up.
-CLASS_ID = {"viewbox": 1, "panel": 2, "diagonal": 3, "label-on-connector": 4,
-            "attach": 5, "behind-node": 6, "corridor": 7}
+CLASS_ID = {
+    "viewbox": 1,
+    "panel": 2,
+    "diagonal": 3,
+    "label-on-connector": 4,
+    "attach": 5,
+    "behind-node": 6,
+    "corridor": 7,
+}
 
 _SVG_RE = re.compile(r"<svg\b.*?</svg>", re.IGNORECASE | re.DOTALL)
 _FS_STYLE_RE = re.compile(r"font-size\s*:\s*([\d.]+)")
 _TRANSLATE_RE = re.compile(r"translate\(\s*([-\d.]+)(?:[ ,]+([-\d.]+))?\s*\)")
 _OTHER_TF_RE = re.compile(r"\b(rotate|scale|matrix|skew[XY]?)\s*\(")
+
+
+Extent = tuple[float, float, float, float]  # left, right, top, bottom
+Drawn = tuple[str, str, Extent]  # tag, label, extent
+Segment = tuple[float, float, float, float, str]  # x1, y1, x2, y2, kind
 
 
 @dataclass
@@ -112,8 +124,8 @@ class Violation:
     element: str
     detail: str
     extent: tuple[float, float, float, float]  # left, right, top, bottom
-    box: tuple[float, float, float, float]      # minx, maxx, miny, maxy (or panel rect)
-    kind: str = "viewbox"                       # "viewbox" or "panel"
+    box: tuple[float, float, float, float]  # minx, maxx, miny, maxy (or panel rect)
+    kind: str = "viewbox"  # "viewbox" or "panel"
 
 
 def _localname(tag: str) -> str:
@@ -182,20 +194,20 @@ _PATH_UNSUPPORTED_RE = re.compile(r"[CSATcsatmlhvqz]")
 @dataclass
 class Connector:
     label: str
-    segs: list          # [(x1, y1, x2, y2, kind)]; kind "L" straight, "Q" rounded bend
+    segs: list[Segment]  # [(x1, y1, x2, y2, kind)]; kind "L" straight, "Q" rounded bend
     stroke: float
-    ends: list          # [(x, y), (x, y)]; the two attach points
+    ends: list[tuple[float, float]]  # [(x, y), (x, y)]; the two attach points
     dashed: bool = False  # stroke-dasharray present: the "passing through" escape hatch
 
 
-def _path_points(d: str) -> list | None:
+def _path_points(d: str) -> list[tuple[float, float, str]] | None:
     """On-path vertices for a simple absolute M/L/H/V/Q/Z path, else None.
 
     Q control points are dropped: a rounded elbow's curve stays inside the corner
     box its endpoints define, so the endpoints are enough for both checks."""
     if _PATH_UNSUPPORTED_RE.search(d):
         return None
-    pts: list = []
+    pts: list[tuple[float, float, str]] = []
     cx = cy = 0.0
     for cmd, args in _PATH_CMD_RE.findall(d):
         nums = [float(n) for n in re.findall(r"-?\d*\.?\d+", args)]
@@ -231,23 +243,33 @@ def _connector(el: ET.Element, ox: float, oy: float) -> Connector | None:
         y1 = _num(el.get("y1")) + oy
         x2 = _num(el.get("x2")) + ox
         y2 = _num(el.get("y2")) + oy
-        return Connector("connector line", [(x1, y1, x2, y2, "L")], stroke,
-                         [(x1, y1), (x2, y2)], dashed)
+        return Connector(
+            "connector line",
+            [(x1, y1, x2, y2, "L")],
+            stroke,
+            [(x1, y1), (x2, y2)],
+            dashed,
+        )
     if tag == "path":
         pts = _path_points(el.get("d", "") or "")
         if not pts or len(pts) < 2:
             return None
-        segs = []
+        segs: list[Segment] = []
         for (ax, ay, _ak), (bx, by, bk) in zip(pts, pts[1:]):
             segs.append((ax + ox, ay + oy, bx + ox, by + oy, bk))
-        return Connector("connector path", segs, stroke,
-                         [(pts[0][0] + ox, pts[0][1] + oy),
-                          (pts[-1][0] + ox, pts[-1][1] + oy)], dashed)
+        return Connector(
+            "connector path",
+            segs,
+            stroke,
+            [(pts[0][0] + ox, pts[0][1] + oy), (pts[-1][0] + ox, pts[-1][1] + oy)],
+            dashed,
+        )
     return None
 
 
-def _seg_hits_box(seg, left: float, right: float, top: float, bottom: float,
-                  pad: float = 0.0) -> bool:
+def _seg_hits_box(
+    seg: Segment, left: float, right: float, top: float, bottom: float, pad: float = 0.0
+) -> bool:
     """Liang-Barsky: does the segment cross the (padded) axis-aligned box?"""
     x1, y1, x2, y2, _kind = seg
     left -= pad
@@ -308,7 +330,12 @@ def _element_extent(
         y1 = _num(el.get("y1")) + oy
         y2 = _num(el.get("y2")) + oy
         s = _stroke_w(el) / 2
-        return "line", (min(x1, x2) - s, max(x1, x2) + s, min(y1, y2) - s, max(y1, y2) + s)
+        return "line", (
+            min(x1, x2) - s,
+            max(x1, x2) + s,
+            min(y1, y2) - s,
+            max(y1, y2) + s,
+        )
 
     if tag == "circle":
         cx = _num(el.get("cx")) + ox
@@ -338,8 +365,12 @@ def _element_extent(
 
 
 def _walk(
-    el: ET.Element, ox: float, oy: float, frozen: bool, out: list,
-    conns: list | None = None
+    el: ET.Element,
+    ox: float,
+    oy: float,
+    frozen: bool,
+    out: list[Drawn],
+    conns: list[Connector],
 ) -> None:
     """Depth-first, accumulating translate offsets; freeze on complex transforms."""
     dx, dy, complex_tf = _parse_transform(el)
@@ -347,17 +378,23 @@ def _walk(
     nfrozen = frozen or complex_tf
 
     tag = _localname(el.tag)
-    if tag in ("defs", "marker", "clippath", "mask", "lineargradient", "radialgradient"):
+    if tag in (
+        "defs",
+        "marker",
+        "clippath",
+        "mask",
+        "lineargradient",
+        "radialgradient",
+    ):
         return  # template/paint defs are never drawn in place
 
     if not nfrozen:
         ext = _element_extent(el, nox, noy)
         if ext is not None:
             out.append((tag, *ext))
-        if conns is not None:
-            conn = _connector(el, nox, noy)
-            if conn is not None:
-                conns.append(conn)
+        conn = _connector(el, nox, noy)
+        if conn is not None:
+            conns.append(conn)
 
     for child in el:
         _walk(child, nox, noy, nfrozen, out, conns)
@@ -385,8 +422,8 @@ def _check_svg(svg_text: str, index: int) -> list[Violation]:
         return []
 
     aria = (root.get("aria-label") or "")[:60]
-    collected: list = []
-    conns: list = []
+    collected: list[Drawn] = []
+    conns: list[Connector] = []
     for child in root:
         _walk(child, 0.0, 0.0, False, collected, conns)
 
@@ -405,8 +442,14 @@ def _check_svg(svg_text: str, index: int) -> list[Violation]:
             msgs.append(f"bottom edge {bottom:.1f} > {maxy:.1f}")
         if msgs:
             violations.append(
-                Violation(index, aria, label, "; ".join(msgs),
-                          (left, right, top, bottom), (minx, maxx, miny, maxy))
+                Violation(
+                    index,
+                    aria,
+                    label,
+                    "; ".join(msgs),
+                    (left, right, top, bottom),
+                    (minx, maxx, miny, maxy),
+                )
             )
 
     violations.extend(_panel_crossings(collected, index, aria))
@@ -414,7 +457,7 @@ def _check_svg(svg_text: str, index: int) -> list[Violation]:
     return violations
 
 
-def _panel_crossings(collected: list, index: int, aria: str) -> list[Violation]:
+def _panel_crossings(collected: list[Drawn], index: int, aria: str) -> list[Violation]:
     """Flag text labels that straddle a card/panel rect border (inside the
     viewBox but colliding with a big container box). A label must be fully inside
     a panel or fully outside it. Only rects >= PANEL_RATIO x the label's own area
@@ -432,21 +475,30 @@ def _panel_crossings(collected: list, index: int, aria: str) -> list[Violation]:
             # genuine 2D overlap by more than EPS in both axes?
             if min(tr, rr) - max(tl, rl) <= EPS or min(tb, rb) - max(tt, rt) <= EPS:
                 continue
-            contained = (tl >= rl - EPS and tr <= rr + EPS
-                         and tt >= rt - EPS and tb <= rb + EPS)
+            contained = (
+                tl >= rl - EPS and tr <= rr + EPS and tt >= rt - EPS and tb <= rb + EPS
+            )
             if contained:
                 continue  # label sits cleanly inside the panel — intended
-            out.append(Violation(
-                index, aria, tlabel,
-                "label straddles the panel border instead of clearing it; move it "
-                "fully outside the card (add viewBox room) or fully inside",
-                (tl, tr, tt, tb), (rl, rr, rt, rb), kind="panel"))
+            out.append(
+                Violation(
+                    index,
+                    aria,
+                    tlabel,
+                    "label straddles the panel border instead of clearing it; move it "
+                    "fully outside the card (add viewBox room) or fully inside",
+                    (tl, tr, tt, tb),
+                    (rl, rr, rt, rb),
+                    kind="panel",
+                )
+            )
             break  # one report per label is enough
     return out
 
 
-def _connector_checks(collected: list, conns: list, index: int,
-                      aria: str) -> list[Violation]:
+def _connector_checks(
+    collected: list[Drawn], conns: list[Connector], index: int, aria: str
+) -> list[Violation]:
     """Connector craft on structural diagrams. Five classes, all conservative:
 
     1. diagonal: a straight segment off-axis on BOTH axes. Redraw as an elbow.
@@ -466,17 +518,22 @@ def _connector_checks(collected: list, conns: list, index: int,
         return out
 
     for c in conns:
-        for (x1, y1, x2, y2, kind) in c.segs:
+        for x1, y1, x2, y2, kind in c.segs:
             if kind != "L":
                 continue  # a Q bend is the elbow itself
-            if (abs(x2 - x1) > CONNECTOR_OFFAXIS
-                    and abs(y2 - y1) > CONNECTOR_OFFAXIS):
-                out.append(Violation(
-                    index, aria, c.label,
-                    f"diagonal segment ({x1:.0f},{y1:.0f}) -> ({x2:.0f},{y2:.0f}); "
-                    "redraw as an orthogonal elbow (H then V) with a rounded r=8 bend",
-                    (min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)),
-                    (0.0, 0.0, 0.0, 0.0), kind="diagonal"))
+            if abs(x2 - x1) > CONNECTOR_OFFAXIS and abs(y2 - y1) > CONNECTOR_OFFAXIS:
+                out.append(
+                    Violation(
+                        index,
+                        aria,
+                        c.label,
+                        f"diagonal segment ({x1:.0f},{y1:.0f}) -> ({x2:.0f},{y2:.0f}); "
+                        "redraw as an orthogonal elbow (H then V) with a rounded r=8 bend",
+                        (min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)),
+                        (0.0, 0.0, 0.0, 0.0),
+                        kind="diagonal",
+                    )
+                )
                 break
 
     texts = [(lbl, ext) for tag, lbl, ext in collected if lbl.startswith("text")]
@@ -484,27 +541,40 @@ def _connector_checks(collected: list, conns: list, index: int,
         for c in conns:
             pad = c.stroke / 2 + LABEL_CLEARANCE
             if any(_seg_hits_box(seg, tl, tr, tt, tb, pad) for seg in c.segs):
-                out.append(Violation(
-                    index, aria, tlabel,
-                    "label sits on its connector; move it 6-10 units clear of the "
-                    "line and back it with a paper-filled mask rect",
-                    (tl, tr, tt, tb), (0.0, 0.0, 0.0, 0.0),
-                    kind="label-on-connector"))
+                out.append(
+                    Violation(
+                        index,
+                        aria,
+                        tlabel,
+                        "label sits on its connector; move it 6-10 units clear of the "
+                        "line and back it with a paper-filled mask rect",
+                        (tl, tr, tt, tb),
+                        (0.0, 0.0, 0.0, 0.0),
+                        kind="label-on-connector",
+                    )
+                )
                 break
 
-    seen: list = []
+    seen: list[tuple[float, float, Connector]] = []
     for c in conns:
-        for (px, py) in c.ends:
-            for (sx, sy, other) in seen:
+        for px, py in c.ends:
+            for sx, sy, other in seen:
                 if other is c:
                     continue
                 if abs(px - sx) <= ATTACH_SAME and abs(py - sy) <= ATTACH_SAME:
-                    out.append(Violation(
-                        index, aria, c.label,
-                        f"shares an attach point with another connector at "
-                        f"({px:.0f},{py:.0f}); spread them at least 12 units apart "
-                        "along the box edge so the arrowheads do not overlap",
-                        (px, px, py, py), (0.0, 0.0, 0.0, 0.0), kind="attach"))
+                    out.append(
+                        Violation(
+                            index,
+                            aria,
+                            c.label,
+                            f"shares an attach point with another connector at "
+                            f"({px:.0f},{py:.0f}); spread them at least 12 units apart "
+                            "along the box edge so the arrowheads do not overlap",
+                            (px, px, py, py),
+                            (0.0, 0.0, 0.0, 0.0),
+                            kind="attach",
+                        )
+                    )
                     break
             else:
                 seen.append((px, py, c))
@@ -516,17 +586,22 @@ def _connector_checks(collected: list, conns: list, index: int,
     return out
 
 
-def _behind_node_checks(collected: list, conns: list, index: int,
-                        aria: str) -> list[Violation]:
+def _behind_node_checks(
+    collected: list[Drawn], conns: list[Connector], index: int, aria: str
+) -> list[Violation]:
     rects = [ext for tag, _lbl, ext in collected if tag == "rect"]
     nodes = []
-    for (l, r, t, b) in rects:
+    for l, r, t, b in rects:
         if r - l < NODE_MIN or b - t < NODE_MIN:
             continue  # label mask or decoration, not a node
         encloses_other = any(
             (ol, orr, ot, ob) != (l, r, t, b)
-            and ol >= l - EPS and orr <= r + EPS and ot >= t - EPS and ob <= b + EPS
-            for (ol, orr, ot, ob) in rects)
+            and ol >= l - EPS
+            and orr <= r + EPS
+            and ot >= t - EPS
+            and ob <= b + EPS
+            for (ol, orr, ot, ob) in rects
+        )
         if encloses_other:
             continue  # a zone / container box; connectors legitimately cross its border
         nodes.append((l, r, t, b))
@@ -534,23 +609,36 @@ def _behind_node_checks(collected: list, conns: list, index: int,
     for c in conns:
         if c.dashed:
             continue
-        for (l, r, t, b) in nodes:
-            if any(l - ENDPOINT_TOL <= ex <= r + ENDPOINT_TOL
-                   and t - ENDPOINT_TOL <= ey <= b + ENDPOINT_TOL for ex, ey in c.ends):
+        for l, r, t, b in nodes:
+            if any(
+                l - ENDPOINT_TOL <= ex <= r + ENDPOINT_TOL
+                and t - ENDPOINT_TOL <= ey <= b + ENDPOINT_TOL
+                for ex, ey in c.ends
+            ):
                 continue  # this rect is one of the connector's own endpoints
             for seg in c.segs:
                 if seg[4] != "L":
                     continue
                 if _seg_hits_box(seg, l, r, t, b, pad=-BEHIND_SHRINK):
-                    out.append(Violation(
-                        index, aria, c.label,
-                        f"passes behind a node it does not connect "
-                        f"[{l:.0f}..{r:.0f} x {t:.0f}..{b:.0f}]; route around it "
-                        "(extend the elbow's run before turning), or make the "
-                        "connector dashed if the crossing is genuinely unavoidable",
-                        (min(seg[0], seg[2]), max(seg[0], seg[2]),
-                         min(seg[1], seg[3]), max(seg[1], seg[3])),
-                        (l, r, t, b), kind="behind-node"))
+                    out.append(
+                        Violation(
+                            index,
+                            aria,
+                            c.label,
+                            f"passes behind a node it does not connect "
+                            f"[{l:.0f}..{r:.0f} x {t:.0f}..{b:.0f}]; route around it "
+                            "(extend the elbow's run before turning), or make the "
+                            "connector dashed if the crossing is genuinely unavoidable",
+                            (
+                                min(seg[0], seg[2]),
+                                max(seg[0], seg[2]),
+                                min(seg[1], seg[3]),
+                                max(seg[1], seg[3]),
+                            ),
+                            (l, r, t, b),
+                            kind="behind-node",
+                        )
+                    )
                     break
             else:
                 continue
@@ -558,8 +646,8 @@ def _behind_node_checks(collected: list, conns: list, index: int,
     return out
 
 
-def _corridor_checks(conns: list, index: int, aria: str) -> list[Violation]:
-    def axis(seg):
+def _corridor_checks(conns: list[Connector], index: int, aria: str) -> list[Violation]:
+    def axis(seg: Segment) -> tuple[str, float, float, float] | None:
         x1, y1, x2, y2, kind = seg
         if kind != "L":
             return None
@@ -568,10 +656,11 @@ def _corridor_checks(conns: list, index: int, aria: str) -> list[Violation]:
         if abs(x2 - x1) <= CONNECTOR_OFFAXIS and abs(y2 - y1) > CONNECTOR_OFFAXIS:
             return ("V", (x1 + x2) / 2, min(y1, y2), max(y1, y2))
         return None
+
     out: list[Violation] = []
     for i, a in enumerate(conns):
         flagged = False
-        for b in conns[i + 1:]:
+        for b in conns[i + 1 :]:
             for sa in a.segs:
                 fa = axis(sa)
                 if not fa:
@@ -584,17 +673,30 @@ def _corridor_checks(conns: list, index: int, aria: str) -> list[Violation]:
                     along = min(fa[3], fb[3]) - max(fa[2], fb[2])
                     if across < CORRIDOR_MIN and along > CORRIDOR_OVERLAP:
                         lo, hi = max(fa[2], fb[2]), min(fa[3], fb[3])
-                        ext = ((lo, hi, fa[1], fb[1]) if fa[0] == "H"
-                               else (fa[1], fb[1], lo, hi))
-                        out.append(Violation(
-                            index, aria, a.label,
-                            f"shares a corridor with another connector "
-                            f"({fa[0]} run, {across:.0f} units apart over {along:.0f} "
-                            f"units); offset the two paths by at least {CORRIDOR_MIN:.0f} "
-                            "units or route one around",
-                            (min(ext[0], ext[1]), max(ext[0], ext[1]),
-                             min(ext[2], ext[3]), max(ext[2], ext[3])),
-                            (0.0, 0.0, 0.0, 0.0), kind="corridor"))
+                        ext = (
+                            (lo, hi, fa[1], fb[1])
+                            if fa[0] == "H"
+                            else (fa[1], fb[1], lo, hi)
+                        )
+                        out.append(
+                            Violation(
+                                index,
+                                aria,
+                                a.label,
+                                f"shares a corridor with another connector "
+                                f"({fa[0]} run, {across:.0f} units apart over {along:.0f} "
+                                f"units); offset the two paths by at least {CORRIDOR_MIN:.0f} "
+                                "units or route one around",
+                                (
+                                    min(ext[0], ext[1]),
+                                    max(ext[0], ext[1]),
+                                    min(ext[2], ext[3]),
+                                    max(ext[2], ext[3]),
+                                ),
+                                (0.0, 0.0, 0.0, 0.0),
+                                kind="corridor",
+                            )
+                        )
                         flagged = True
                         break
                 if flagged:
@@ -616,8 +718,16 @@ def _format(path: str, violations: list[Violation]) -> str:
     for v in violations:
         where = f' (aria: "{v.aria}")' if v.aria else ""
         cid = f"[class {CLASS_ID.get(v.kind, '?')}]"
-        if v.kind in ("diagonal", "label-on-connector", "attach", "behind-node", "corridor"):
-            lines.append(f"  {cid} svg #{v.svg_index}{where}: {v.element} -> {v.detail}")
+        if v.kind in (
+            "diagonal",
+            "label-on-connector",
+            "attach",
+            "behind-node",
+            "corridor",
+        ):
+            lines.append(
+                f"  {cid} svg #{v.svg_index}{where}: {v.element} -> {v.detail}"
+            )
         elif v.kind == "panel":
             lines.append(
                 f"  {cid} svg #{v.svg_index}{where}: {v.element} straddles a card/panel "
@@ -643,7 +753,7 @@ def _format(path: str, violations: list[Violation]) -> str:
         "box edge attach at least 12 units apart; a connector routes around any node "
         "it does not connect (or is dashed); parallel connectors sit at least 8 units "
         "apart. Recipe per class number: references/charts.md, "
-        "\"What verify_diagrams.py checks, and how to fix each class\"."
+        '"What verify_diagrams.py checks, and how to fix each class".'
     )
     return "\n".join(lines)
 
@@ -687,7 +797,9 @@ _BAD_BEHIND = """<svg class="chart" viewBox="0 0 320 80" role="img" aria-label="
   <line x1="72" y1="40" x2="248" y2="40" stroke="#333" marker-end="url(#arrow)"/>
 </svg>"""
 # Same topology, connector dashed: the documented "passing through" form, not flagged.
-_GOOD_BEHIND_DASHED = _BAD_BEHIND.replace('stroke="#333" marker-end', 'stroke="#333" stroke-dasharray="4 3" marker-end')
+_GOOD_BEHIND_DASHED = _BAD_BEHIND.replace(
+    'stroke="#333" marker-end', 'stroke="#333" stroke-dasharray="4 3" marker-end'
+)
 # A zone box enclosing two nodes; the connector between them crosses no node and the
 # zone is a container, so nothing is flagged.
 _GOOD_ZONE = """<svg class="chart" viewBox="0 0 240 120" role="img" aria-label="x">
@@ -718,6 +830,7 @@ _GOOD_ELBOW = """<svg class="chart" viewBox="0 0 240 120" role="img" aria-label=
 
 def _self_test() -> int:
     import pathlib
+
     rc = 0
 
     # Scaffolds live in SKILL.md AND references/*.md (the chart scaffolds moved to
@@ -736,12 +849,16 @@ def _self_test() -> int:
             print(_format(str(src), v))
             rc = 1
     if svgs == 0:
-        print("REGRESSION: no <svg> found in SKILL.md or references/*.md; "
-              "the self-test would pass vacuously. Check the scaffold locations.")
+        print(
+            "REGRESSION: no <svg> found in SKILL.md or references/*.md; "
+            "the self-test would pass vacuously. Check the scaffold locations."
+        )
         rc = 1
     elif rc == 0:
-        print(f"scaffolds ({svgs} SVGs across {len(sources)} files): "
-              "all pass geometry check.")
+        print(
+            f"scaffolds ({svgs} SVGs across {len(sources)} files): "
+            "all pass geometry check."
+        )
 
     bad = [x for x in check_html(_BAD_PANEL) if x.kind == "panel"]
     good = [x for x in check_html(_GOOD_PANEL) if x.kind == "panel"]
@@ -765,18 +882,22 @@ def _self_test() -> int:
         if not [x for x in check_html(fixture) if x.kind == kind]:
             print(f"REGRESSION: {name} fixture was NOT flagged.")
             rc = 1
-    for name, fixture in (("_GOOD_ELBOW", _GOOD_ELBOW),
-                          ("_GOOD_BEHIND_DASHED", _GOOD_BEHIND_DASHED),
-                          ("_GOOD_ZONE", _GOOD_ZONE),
-                          ("_GOOD_PARALLEL", _GOOD_PARALLEL)):
+    for name, fixture in (
+        ("_GOOD_ELBOW", _GOOD_ELBOW),
+        ("_GOOD_BEHIND_DASHED", _GOOD_BEHIND_DASHED),
+        ("_GOOD_ZONE", _GOOD_ZONE),
+        ("_GOOD_PARALLEL", _GOOD_PARALLEL),
+    ):
         good = check_html(fixture)
         if good:
             print(_format(f"{name} fixture", good))
             print(f"REGRESSION: the {name} fixture was wrongly flagged.")
             rc = 1
     if rc == 0:
-        print("connector checks: catch diagonal / label-on-line / shared attach / "
-              "behind-node / corridor, pass the elbow, dashed, zone and parallel fixtures.")
+        print(
+            "connector checks: catch diagonal / label-on-line / shared attach / "
+            "behind-node / corridor, pass the elbow, dashed, zone and parallel fixtures."
+        )
     return rc
 
 
@@ -789,7 +910,8 @@ def main(argv: list[str]) -> int:
     rc = 0
     for path in argv:
         try:
-            text = open(path, encoding="utf-8", errors="ignore").read()
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
         except OSError as e:
             print(f"skip {path}: {e}", file=sys.stderr)
             continue
