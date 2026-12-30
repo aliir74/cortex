@@ -21,7 +21,7 @@ def language(path: Path) -> str | None:
     with path.open("rb") as stream:
         head = stream.readline(512)
     if head.startswith(b"#!"):
-        if re.search(rb"(?:/|\s)python[0-9.]*(?:\s|$)", head):
+        if re.search(rb"(?:/|\s)(?:python[0-9.]*|uv\s+run)(?:\s|$)", head):
             return "python"
         if re.search(rb"(?:/|\s)(?:ba|da|k|z)?sh(?:\s|$)", head):
             return "shell"

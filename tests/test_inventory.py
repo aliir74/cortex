@@ -22,6 +22,7 @@ def python_scripts() -> list[str]:
     ("header", "kind"),
     [
         ("#!/bin/bash -e", "shell"),
+        ("#!/usr/bin/env -S uv run --script", "python"),
         ("#!/usr/bin/python3", "python"),
         ("#!/usr/bin/env -S python3 -I", "python"),
     ],
