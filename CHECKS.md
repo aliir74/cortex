@@ -16,7 +16,7 @@ You need `uv`, `git`, `jq`, `file` and bash 4.1 or newer (macOS ships 3.2; use H
 | Shell coverage | Every shell script in `plugins/` | Tests run 100% of commands |
 | Package | The files git ships, archived and unpacked elsewhere | Versions agree, hook and script references resolve, skill frontmatter is valid YAML, scripts are executable, every Python script loads on Python 3.9 |
 
-Scripts are found by extension or shebang, so a new one is checked without registering it.
+The checks find scripts by extension or shebang, including interpreters with arguments. The gate compares the shipped Python inventory with coverage data and fails if a file is absent.
 
 Lint and types target Python 3.9 because the plugin runs on the user's own `python3`, and the README documents 3.9 as the floor.
 
@@ -25,6 +25,8 @@ Lint and types target Python 3.9 because the plugin runs on the user's own `pyth
 Tests are offline. Each one gets an empty home directory, a clean environment, blocked sockets, and a `PATH` with only basic tools. Put a fake program in `shim_dir` when a script needs `curl`, `uv` or another CLI.
 
 ## Limits
+
+- The hook tests check individual decisions. They do not establish that a compound command is safe.
 
 - Shell coverage counts commands, not branches. No tool here measures shell branches.
 - A shell command counts as run when its name was logged within its statement's lines. Two uses of one command in a statement, or a name held in a variable, can hide a gap.

@@ -11,21 +11,16 @@ export PYTHON39 PYTHONDONTWRITEBYTECODE=1
 export PATH="$PWD/.github/.venv/bin:$PATH"
 
 # Owned scripts, found by extension or shebang so that new ones cannot be missed.
-python=() bare=() shell=()
-while IFS= read -r file; do
-  [[ -f "$file" ]] || continue
-  first=""
-  IFS= read -r first < "$file" || true
-  case "$file" in
-    *.md) ;;
-    *.py) python+=("$file") ;;
-    *.sh) shell+=("$file") ;;
-    *) case "$first" in
-         '#!'*python*) python+=("$file") bare+=("$file") ;;
-         '#!'*sh) shell+=("$file") ;;
-       esac ;;
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+python tests/script_inventory.py > "$scratch/files"
+python=() shell=()
+while IFS= read -r -d '' entry; do
+  case "$entry" in
+    python:*) python+=("${entry#*:}") ;;
+    shell:*) shell+=("${entry#*:}") ;;
   esac
-done < <(git ls-files --cached --others --exclude-standard)
+done < "$scratch/files"
 shipped=()
 for file in "${shell[@]}"; do
   if [[ "$file" == plugins/* ]]; then shipped+=("$file"); fi
@@ -38,15 +33,14 @@ if grep -nE '#.*(noqa|(type|ty|pyright): *ignore|pragma: *no|shellcheck disable)
   exit 1
 fi
 
-ruff check --config "$config" --no-cache plugins tests "${bare[@]}"
-ruff format --config "$config" --no-cache --check plugins tests "${bare[@]}"
+ruff check --config "$config" --no-cache plugins tests "${python[@]}"
+ruff format --config "$config" --no-cache --check plugins tests "${python[@]}"
 shellcheck --shell=bash "${shell[@]}"
 ty check --config-file .github/ty.toml --python .github/.venv --error-on-warning \
   --no-progress "${python[@]}"
 
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
 export COVERAGE_FILE="$scratch/coverage" SHELL_TRACE_DIR="$scratch/trace"
 mkdir "$SHELL_TRACE_DIR"
 pytest -c "$config" --rootdir . -n 4 --cov --cov-config "$config" --cov-report term-missing
+python tests/script_inventory.py "${python[@]}"
 python tests/shell_coverage.py "$SHELL_TRACE_DIR" "${shipped[@]}"

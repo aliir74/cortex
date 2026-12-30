@@ -6,16 +6,34 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from support import SKILLS, load
+from script_inventory import inventory, language, verify_coverage
+from support import ROOT, load
 
 
 def python_scripts() -> list[str]:
-    files = [p for p in SKILLS.rglob("*") if p.is_file() and p.suffix != ".md"]
-    return sorted(
-        str(p.relative_to(SKILLS))
-        for p in files
-        if p.suffix == ".py" or p.read_bytes().startswith(b"#!/usr/bin/env python3")
-    )
+    return [
+        str(ROOT / path)
+        for kind, path in inventory()
+        if kind == "python" and path.parts[0] == "plugins"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "kind"),
+    [
+        ("#!/bin/bash -e", "shell"),
+        ("#!/usr/bin/python3", "python"),
+        ("#!/usr/bin/env -S python3 -I", "python"),
+    ],
+)
+def test_extensionless_scripts(tmp_path: Path, header: str, kind: str) -> None:
+    script = tmp_path / "tool"
+    script.write_text(header + "\n")
+    assert language(script) == kind
+    if kind == "python":
+        with pytest.raises(SystemExit, match="Missing Python coverage"):
+            verify_coverage([script], set())
+        verify_coverage([script], {str(script)})
 
 
 @pytest.mark.parametrize("script", python_scripts())

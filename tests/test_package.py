@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 import yaml
+from script_inventory import language
 from support import ROOT
 
 if TYPE_CHECKING:
@@ -68,13 +69,11 @@ def package(tmp_path_factory: pytest.TempPathFactory, tool_dir: Path) -> Path:
     return unpacked
 
 
-def scripts(package: Path, *interpreters: bytes) -> list[Path]:
-    files = [p for p in package.rglob("*") if p.is_file() and p.suffix != ".md"]
-    heads = {p: p.read_bytes().split(b"\n", 1)[0] for p in files}
+def scripts(package: Path, *kinds: str) -> list[Path]:
     return sorted(
         p
-        for p, head in heads.items()
-        if head.startswith(b"#!") and head.endswith(interpreters)
+        for p in (package / "plugins").rglob("*")
+        if p.is_file() and language(p) in kinds
     )
 
 
@@ -114,7 +113,7 @@ def test_skills_have_loadable_frontmatter(package: Path) -> None:
 
 
 def test_scripts_are_executable(package: Path) -> None:
-    found = scripts(package, b"bash", b"python3")
+    found = scripts(package, "shell", "python")
     assert found
     assert [p.name for p in found if not os.access(p, os.X_OK)] == []
 
@@ -122,7 +121,7 @@ def test_scripts_are_executable(package: Path) -> None:
 def test_python_scripts_run_on_the_oldest_supported_python(package: Path) -> None:
     python = shutil.which(os.environ["PYTHON39"])
     assert python
-    found = scripts(package, b"python3")
+    found = scripts(package, "python")
     loaded = subprocess.run(
         [python, "-I", "-c", SMOKE, *map(str, found)],
         check=True,
