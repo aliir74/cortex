@@ -24,14 +24,18 @@ skill-contracts.example.json next to this script:
 Add one whenever you write a rule a probe depends on, or trim one from an
 always-loaded file into a skill. Stdlib only.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import re
 import sys
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
 def _data_dir() -> str:
     """$CLAUDE_PLUGIN_DATA when set (it is, inside a Cortex skill run); otherwise the
     first existing Cortex plugin data dir, defaulting to the marketplace-qualified name."""
@@ -51,11 +55,11 @@ EXAMPLE_CONTRACTS = os.path.join(HERE, "skill-contracts.example.json")
 _FLAGS = {"i": re.IGNORECASE, "s": re.DOTALL, "m": re.MULTILINE}
 
 
-def load_contracts(path: str) -> list[dict]:
+def load_contracts(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, list):
-        raise ValueError("contracts file must hold a JSON list")
+        raise TypeError("contracts file must hold a JSON list")
     for i, c in enumerate(data):
         for key in ("file", "pattern", "why"):
             if key not in c:
@@ -63,18 +67,19 @@ def load_contracts(path: str) -> list[dict]:
     return data
 
 
-def check(contracts: list[dict]) -> list[dict]:
+def check(contracts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     results = []
     for c in contracts:
         path = os.path.expanduser(c["file"])
-        flags = 0
+        flags = re.RegexFlag(0)
         for ch in c.get("flags", ""):
-            flags |= _FLAGS.get(ch, 0)
+            flags |= _FLAGS.get(ch, re.RegexFlag(0))
         entry = {"file": c["file"], "pattern": c["pattern"], "why": c["why"]}
         if not os.path.isfile(path):
             entry.update(status="missing-file")
         else:
-            text = open(path, encoding="utf-8", errors="ignore").read()
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
             try:
                 hit = re.search(c["pattern"], text, flags)
             except re.error as e:
@@ -88,7 +93,7 @@ def check(contracts: list[dict]) -> list[dict]:
     return results
 
 
-def _report(results: list[dict]) -> int:
+def _report(results: list[dict[str, Any]]) -> int:
     bad = [r for r in results if r["status"] != "ok"]
     for r in results:
         mark = "OK  " if r["status"] == "ok" else "FAIL"
@@ -98,14 +103,17 @@ def _report(results: list[dict]) -> int:
             print(f"       pattern: {r['pattern']}")
     print(f"\n{len(results) - len(bad)}/{len(results)} contracts hold.")
     if bad:
-        print("A FAIL means a sentence some rule depends on is gone from that file. "
-              "Restore it, or move the contract to the file that now carries the rule "
-              "and confirm that file loads whenever the rule is needed.")
+        print(
+            "A FAIL means a sentence some rule depends on is gone from that file. "
+            "Restore it, or move the contract to the file that now carries the rule "
+            "and confirm that file loads whenever the rule is needed."
+        )
     return 1 if bad else 0
 
 
 def _self_test() -> int:
     import tempfile
+
     rc = 0
     with tempfile.TemporaryDirectory() as d:
         good = os.path.join(d, "good.md")
@@ -127,12 +135,14 @@ def _self_test() -> int:
         example = load_contracts(EXAMPLE_CONTRACTS)
         for c in example:
             re.compile(c["pattern"])
-    except Exception as e:  # noqa: BLE001
+    except (OSError, TypeError, ValueError, re.error) as e:
         print(f"REGRESSION: example contracts file unusable: {e}")
         rc = 1
     if rc == 0:
-        print(f"self-test: pass/broken/missing/bad-regex paths behave; "
-              f"{len(example)} example contracts parse.")
+        print(
+            f"self-test: pass/broken/missing/bad-regex paths behave; "
+            f"{len(example)} example contracts parse."
+        )
     return rc
 
 
@@ -147,12 +157,15 @@ def main(argv: list[str]) -> int:
         if a == "--file" and i + 1 < len(argv):
             path = os.path.expanduser(argv[i + 1])
     if not os.path.isfile(path):
-        print(f"no contracts file at {path}. Copy {EXAMPLE_CONTRACTS} there "
-              f"(or pass --file) and edit it.", file=sys.stderr)
+        print(
+            f"no contracts file at {path}. Copy {EXAMPLE_CONTRACTS} there "
+            f"(or pass --file) and edit it.",
+            file=sys.stderr,
+        )
         return 1
     try:
         contracts = load_contracts(path)
-    except (OSError, ValueError) as e:
+    except (OSError, TypeError, ValueError) as e:
         print(f"cannot load contracts: {e}", file=sys.stderr)
         return 1
     if "--list" in argv:

@@ -76,6 +76,7 @@ def main() -> None:
 
 def strip_tags(s: str) -> str:
     import html as html_mod
+
     no_tags = re.sub(r"<[^>]+>", "", s)
     return html_mod.unescape(no_tags)
 

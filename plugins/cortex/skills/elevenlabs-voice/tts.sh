@@ -67,7 +67,7 @@ curl -sS -X POST "https://api.elevenlabs.io/v1/text-to-speech/${VOICE}/stream?ou
   }
 
 # Sanity check: should be audio, not JSON error
-if file "$OUT" | grep -qi "JSON\|ASCII text"; then
+if grep -qi "JSON\|ASCII text" < <(file "$OUT"); then
   echo "ERROR: API returned non-audio response:" >&2
   cat "$OUT" >&2
   rm -f "$OUT"

@@ -36,21 +36,30 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
+from typing import Any
 
 GEMINI_DEFAULT_MODEL = "gemini-2.5-flash-image"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-OPENAI_DEFAULT_MODEL = "gpt-image-1.5"  # No org verification required; comparable quality
+OPENAI_DEFAULT_MODEL = (
+    "gpt-image-1.5"  # No org verification required; comparable quality
+)
 OPENAI_API_URL = "https://api.openai.com/v1/images/generations"
 OPENAI_EDIT_URL = "https://api.openai.com/v1/images/edits"
 
 
-def emit(key: str, value) -> None:
+Upload = tuple[str, str, bytes, str]  # field name, file name, content, mime
+
+
+def emit(key: str, value: object) -> None:
     print(f"{key}: {value}", flush=True)
 
 
-def post_json(url: str, body: dict, headers: dict, timeout: int = 180) -> dict:
+def post_json(
+    url: str, body: dict[str, Any], headers: dict[str, str], timeout: int = 180
+) -> dict[str, Any]:
     """POST JSON; return decoded JSON or raise with (status_code, body_text)."""
     req = urllib.request.Request(
         url,
@@ -61,7 +70,13 @@ def post_json(url: str, body: dict, headers: dict, timeout: int = 180) -> dict:
     return _do_request(req, timeout)
 
 
-def post_multipart(url: str, fields: dict, files: list, headers: dict, timeout: int = 180) -> dict:
+def post_multipart(
+    url: str,
+    fields: dict[str, str],
+    files: list[Upload],
+    headers: dict[str, str],
+    timeout: int = 180,
+) -> dict[str, Any]:
     """POST multipart/form-data. `files` is a list of (field_name, filename, content_bytes, mime)."""
     boundary = "----ClaudeBoundary" + os.urandom(12).hex()
     parts: list[bytes] = []
@@ -93,7 +108,7 @@ def post_multipart(url: str, fields: dict, files: list, headers: dict, timeout: 
     return _do_request(req, timeout)
 
 
-def _do_request(req: urllib.request.Request, timeout: int) -> dict:
+def _do_request(req: urllib.request.Request, timeout: int) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -102,7 +117,7 @@ def _do_request(req: urllib.request.Request, timeout: int) -> dict:
         try:
             err = json.loads(body_text).get("error", {})
             msg = err.get("message", body_text)
-        except Exception:
+        except (AttributeError, ValueError):
             msg = body_text
         raise RuntimeError(f"HTTP {e.code}: {msg[:500]}")
 
@@ -130,15 +145,17 @@ def generate_gemini(
     if aspect_ratio:
         full_prompt = f"{prompt}\n\nAspect ratio: {aspect_ratio}."
 
-    parts: list[dict] = [{"text": full_prompt}]
+    parts: list[dict[str, Any]] = [{"text": full_prompt}]
     for path in image_paths or []:
         _, content, mime = _load_image(path)
-        parts.append({
-            "inline_data": {
-                "mime_type": mime,
-                "data": base64.b64encode(content).decode("ascii"),
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": mime,
+                    "data": base64.b64encode(content).decode("ascii"),
+                }
             }
-        })
+        )
 
     url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
     data = post_json(url, {"contents": [{"parts": parts}]}, headers={})
@@ -150,13 +167,23 @@ def generate_gemini(
     for part in candidates[0].get("content", {}).get("parts", []):
         inline = part.get("inlineData") or part.get("inline_data")
         if inline and inline.get("data"):
-            return base64.b64decode(inline["data"]), (inline.get("mimeType") or "image/png")
+            return base64.b64decode(inline["data"]), (
+                inline.get("mimeType") or "image/png"
+            )
 
-    text_parts = [p.get("text", "") for p in candidates[0].get("content", {}).get("parts", []) if p.get("text")]
-    raise RuntimeError(f"No image in response. Model text: {' '.join(text_parts)[:300]}")
+    text_parts = [
+        p.get("text", "")
+        for p in candidates[0].get("content", {}).get("parts", [])
+        if p.get("text")
+    ]
+    raise RuntimeError(
+        f"No image in response. Model text: {' '.join(text_parts)[:300]}"
+    )
 
 
-def generate_openai(prompt: str, model: str, size: str, quality: str) -> tuple[bytes, str, dict]:
+def generate_openai(
+    prompt: str, model: str, size: str, quality: str
+) -> tuple[bytes, str, dict[str, Any]]:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY not set in environment")
@@ -185,7 +212,7 @@ def edit_openai(
     quality: str,
     image_paths: list[str],
     mask_path: str | None,
-) -> tuple[bytes, str, dict]:
+) -> tuple[bytes, str, dict[str, Any]]:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY not set in environment")
@@ -198,7 +225,7 @@ def edit_openai(
         "n": "1",
     }
 
-    files: list = []
+    files: list[Upload] = []
     field_name = "image[]" if len(image_paths) > 1 else "image"
     for path in image_paths:
         filename, content, mime = _load_image(path)
@@ -218,27 +245,55 @@ def edit_openai(
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("--prompt", required=True, help="Full photographer-brief prompt")
-    p.add_argument("--output", required=True, help="Destination PNG path (absolute or relative)")
-    p.add_argument("--provider", choices=["gemini", "openai"], default="openai",
-                   help="Which API to call (default: openai)")
-    p.add_argument("--model", default=None,
-                   help="Override model. Gemini default: gemini-2.5-flash-image. OpenAI default: gpt-image-1.5.")
+    p.add_argument(
+        "--output", required=True, help="Destination PNG path (absolute or relative)"
+    )
+    p.add_argument(
+        "--provider",
+        choices=["gemini", "openai"],
+        default="openai",
+        help="Which API to call (default: openai)",
+    )
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Override model. Gemini default: gemini-2.5-flash-image. OpenAI default: gpt-image-1.5.",
+    )
     # Gemini-only
-    p.add_argument("--aspect-ratio", default=None,
-                   help="(gemini) Aspect ratio hint baked into prompt, e.g. 1:1, 4:3, 3:4.")
+    p.add_argument(
+        "--aspect-ratio",
+        default=None,
+        help="(gemini) Aspect ratio hint baked into prompt, e.g. 1:1, 4:3, 3:4.",
+    )
     # OpenAI-only
-    p.add_argument("--size", default="1024x1024",
-                   help="(openai) Size, e.g. 1024x1024, 1536x1024, 1024x1536. Default: 1024x1024.")
-    p.add_argument("--quality", default="medium", choices=["low", "medium", "high", "auto"],
-                   help="(openai) Quality tier. Default: medium.")
+    p.add_argument(
+        "--size",
+        default="1024x1024",
+        help="(openai) Size, e.g. 1024x1024, 1536x1024, 1024x1536. Default: 1024x1024.",
+    )
+    p.add_argument(
+        "--quality",
+        default="medium",
+        choices=["low", "medium", "high", "auto"],
+        help="(openai) Quality tier. Default: medium.",
+    )
     # Edit-mode (image-in, image-out)
-    p.add_argument("--input-image", action="append", default=None,
-                   help="Source image path for edit mode. Repeat for multi-image edits "
-                        "(blend / compose). When set, routes to provider edit endpoint.")
-    p.add_argument("--mask", default=None,
-                   help="(openai edit) Optional mask PNG — transparent pixels mark the area to edit.")
+    p.add_argument(
+        "--input-image",
+        action="append",
+        default=None,
+        help="Source image path for edit mode. Repeat for multi-image edits "
+        "(blend / compose). When set, routes to provider edit endpoint.",
+    )
+    p.add_argument(
+        "--mask",
+        default=None,
+        help="(openai edit) Optional mask PNG — transparent pixels mark the area to edit.",
+    )
     args = p.parse_args()
 
     edit_mode = bool(args.input_image)
@@ -247,22 +302,41 @@ def main() -> int:
         emit("ERROR", "--mask requires --input-image")
         return 1
 
+    usage: dict[str, Any] | None = None
     try:
         if args.provider == "gemini":
             model = args.model or GEMINI_DEFAULT_MODEL
             if args.mask:
-                raise RuntimeError("--mask is OpenAI-only; Gemini doesn't accept an inpaint mask.")
-            img_bytes, mime = generate_gemini(args.prompt, model, args.aspect_ratio, args.input_image)
-            usage = None
+                raise RuntimeError(
+                    "--mask is OpenAI-only; Gemini doesn't accept an inpaint mask."
+                )
+            img_bytes, mime = generate_gemini(
+                args.prompt, model, args.aspect_ratio, args.input_image
+            )
         else:
             model = args.model or OPENAI_DEFAULT_MODEL
             if edit_mode:
                 img_bytes, mime, usage = edit_openai(
-                    args.prompt, model, args.size, args.quality, args.input_image, args.mask
+                    args.prompt,
+                    model,
+                    args.size,
+                    args.quality,
+                    args.input_image,
+                    args.mask,
                 )
             else:
-                img_bytes, mime, usage = generate_openai(args.prompt, model, args.size, args.quality)
-    except Exception as e:
+                img_bytes, mime, usage = generate_openai(
+                    args.prompt, model, args.size, args.quality
+                )
+    except (
+        AttributeError,
+        HTTPException,
+        LookupError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ) as e:
         emit("STATUS", "error")
         emit("ERROR", str(e))
         return 1

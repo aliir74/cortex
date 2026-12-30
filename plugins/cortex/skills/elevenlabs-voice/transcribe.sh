@@ -15,6 +15,8 @@
 
 set -euo pipefail
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 DIARIZE="${ELEVENLABS_DIARIZE:-}"
 if [ "${1:-}" = "--diarize" ]; then
   DIARIZE=1
@@ -71,26 +73,4 @@ if [ -z "$DIARIZE" ]; then
 fi
 
 # Diarized: group consecutive words by speaker_id into timestamped turns.
-echo "$RESP" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-words = d.get("words", [])
-if not words:
-    print(d.get("text", ""))
-    sys.exit(0)
-def fmt(s):
-    return "??:??" if s is None else f"{int(s//60):02d}:{int(s%60):02d}"
-turns, cur = [], None
-for w in words:
-    if w.get("type") == "spacing":
-        if cur: cur["text"] += w.get("text", "")
-        continue
-    spk = w.get("speaker_id")
-    if cur is None or spk != cur["spk"]:
-        if cur: turns.append(cur)
-        cur = {"spk": spk, "start": w.get("start"), "text": w.get("text", "")}
-    else:
-        cur["text"] += w.get("text", "")
-if cur: turns.append(cur)
-print("\n\n".join("[%s] %s: %s" % (fmt(t["start"]), t["spk"], t["text"].strip()) for t in turns))
-'
+echo "$RESP" | python3 "$HERE/format-turns.py"

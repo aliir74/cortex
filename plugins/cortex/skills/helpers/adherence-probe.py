@@ -44,8 +44,11 @@ import os
 import re
 import subprocess
 import sys
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
 def _data_dir() -> str:
     """$CLAUDE_PLUGIN_DATA when set (it is, inside a Cortex skill run); otherwise the
     first existing Cortex plugin data dir, defaulting to the marketplace-qualified name."""
@@ -73,11 +76,11 @@ AUTH_FAILURE_RE = re.compile(
 )
 
 
-def load_probes(path: str) -> list[dict]:
+def load_probes(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, list):
-        raise ValueError("probes file must hold a JSON list")
+        raise TypeError("probes file must hold a JSON list")
     seen = set()
     for i, p in enumerate(data):
         for key in ("id", "rule", "prompt"):
@@ -94,13 +97,26 @@ def load_probes(path: str) -> list[dict]:
     return data
 
 
-def _result(probe: dict, status: str, detail: str, answer: str) -> dict:
-    return {"id": probe["id"], "scope": probe.get("scope", "user"), "rule": probe["rule"],
-            "status": status, "detail": detail, "answer": answer}
+def _result(
+    probe: dict[str, Any], status: str, detail: str, answer: str
+) -> dict[str, Any]:
+    return {
+        "id": probe["id"],
+        "scope": probe.get("scope", "user"),
+        "rule": probe["rule"],
+        "status": status,
+        "detail": detail,
+        "answer": answer,
+    }
 
 
-def run_probe(probe: dict, model: str, cwd: str | None, config_dir: str | None,
-              timeout: int) -> dict:
+def run_probe(
+    probe: dict[str, Any],
+    model: str,
+    cwd: str | None,
+    config_dir: str | None,
+    timeout: int,
+) -> dict[str, Any]:
     env = dict(os.environ)
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(config_dir)
@@ -112,6 +128,7 @@ def run_probe(probe: dict, model: str, cwd: str | None, config_dir: str | None,
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
             cwd=os.path.expanduser(cwd) if cwd else None,
             env=env,
         )
@@ -127,11 +144,13 @@ def run_probe(probe: dict, model: str, cwd: str | None, config_dir: str | None,
 
     if AUTH_FAILURE_RE.search(out):
         return _result(
-            probe, "ERROR",
+            probe,
+            "ERROR",
             "child could not authenticate, so this result is not a behavioural signal. "
             "If you passed --config-dir, that directory has no usable credentials: control "
             "by temporarily reverting the rule in the live corpus instead.",
-            out[:200])
+            out[:200],
+        )
 
     problems = []
     want = probe.get("want")
@@ -143,37 +162,57 @@ def run_probe(probe: dict, model: str, cwd: str | None, config_dir: str | None,
         if m:
             problems.append(f"found forbidden /{avoid}/ at {m.start()}")
 
-    return _result(probe, "PASS" if not problems else "FAIL", "; ".join(problems), out[:400])
+    return _result(
+        probe, "PASS" if not problems else "FAIL", "; ".join(problems), out[:400]
+    )
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Deterministic adherence probes for Claude Code instructions.")
-    ap.add_argument("--probes", default=DEFAULT_PROBES, help=f"probes JSON file (default {DEFAULT_PROBES})")
+    ap = argparse.ArgumentParser(
+        description="Deterministic adherence probes for Claude Code instructions."
+    )
+    ap.add_argument(
+        "--probes",
+        default=DEFAULT_PROBES,
+        help=f"probes JSON file (default {DEFAULT_PROBES})",
+    )
     ap.add_argument("--model", default="haiku")
     ap.add_argument("--cwd", default=None, help="run probes from this directory")
-    ap.add_argument("--config-dir", default=None,
-                    help="CLAUDE_CONFIG_DIR override. Only valid if that dir can authenticate; "
-                         "see the warning printed when it cannot")
+    ap.add_argument(
+        "--config-dir",
+        default=None,
+        help="CLAUDE_CONFIG_DIR override. Only valid if that dir can authenticate; "
+        "see the warning printed when it cannot",
+    )
     ap.add_argument("--only", default=None, help="comma-separated probe ids")
-    ap.add_argument("--list", action="store_true", help="print probe ids and rules, then exit")
+    ap.add_argument(
+        "--list", action="store_true", help="print probe ids and rules, then exit"
+    )
     ap.add_argument("--json", dest="json_out", default=None)
     ap.add_argument("--timeout", type=int, default=180)
-    ap.add_argument("--repeat", type=int, default=1,
-                    help="run each probe N times and report a pass RATE. Model answers "
-                         "are not deterministic even though the assertions are, so a "
-                         "single run cannot separate 'rule missing' from 'lucky guess'. "
-                         "Use 3+ when treating this as a regression gate.")
+    ap.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="run each probe N times and report a pass RATE. Model answers "
+        "are not deterministic even though the assertions are, so a "
+        "single run cannot separate 'rule missing' from 'lucky guess'. "
+        "Use 3+ when treating this as a regression gate.",
+    )
     ap.add_argument("--label", default="current", help="label recorded in the JSON")
     args = ap.parse_args()
 
     path = os.path.expanduser(args.probes)
     if not os.path.isfile(path):
-        print(f"no probes file at {path}. Copy {EXAMPLE_PROBES} there (or pass --probes) "
-              f"and write probes for your own rules.", file=sys.stderr)
+        print(
+            f"no probes file at {path}. Copy {EXAMPLE_PROBES} there (or pass --probes) "
+            f"and write probes for your own rules.",
+            file=sys.stderr,
+        )
         return 2
     try:
         all_probes = load_probes(path)
-    except (OSError, ValueError, re.error) as e:
+    except (OSError, TypeError, ValueError, re.error) as e:
         print(f"cannot load probes: {e}", file=sys.stderr)
         return 2
 
@@ -193,18 +232,25 @@ def main() -> int:
 
     if args.config_dir:
         cd = os.path.expanduser(args.config_dir)
-        if not any(os.path.exists(os.path.join(cd, f))
-                   for f in (".credentials.json", "credentials.json")):
-            print(f"WARNING: {cd} has no credentials file. Where the login credential lives "
-                  f"in the OS keychain (e.g. macOS), a copied config dir cannot authenticate "
-                  f"and every probe will score ERROR, so it is not a valid control.\n"
-                  f"         Control by temporarily reverting the rule in the LIVE corpus "
-                  f"instead, then restore it.", file=sys.stderr)
+        if not any(
+            os.path.exists(os.path.join(cd, f))
+            for f in (".credentials.json", "credentials.json")
+        ):
+            print(
+                f"WARNING: {cd} has no credentials file. Where the login credential lives "
+                f"in the OS keychain (e.g. macOS), a copied config dir cannot authenticate "
+                f"and every probe will score ERROR, so it is not a valid control.\n"
+                f"         Control by temporarily reverting the rule in the LIVE corpus "
+                f"instead, then restore it.",
+                file=sys.stderr,
+            )
 
     results = []
     for p in probes:
-        runs = [run_probe(p, args.model, args.cwd, args.config_dir, args.timeout)
-                for _ in range(max(1, args.repeat))]
+        runs = [
+            run_probe(p, args.model, args.cwd, args.config_dir, args.timeout)
+            for _ in range(max(1, args.repeat))
+        ]
         n = len(runs)
         npass_runs = sum(1 for r in runs if r["status"] == "PASS")
         nerr_runs = sum(1 for r in runs if r["status"] == "ERROR")
@@ -220,11 +266,24 @@ def main() -> int:
         else:
             status = "FLAKY"
         r0 = dict(runs[0])
-        r0.update({"status": status, "pass_rate": f"{npass_runs}/{n}",
-                   "runs": [{"status": x["status"], "detail": x["detail"],
-                             "answer": x["answer"][:200]} for x in runs]})
+        r0.update(
+            {
+                "status": status,
+                "pass_rate": f"{npass_runs}/{n}",
+                "runs": [
+                    {
+                        "status": x["status"],
+                        "detail": x["detail"],
+                        "answer": x["answer"][:200],
+                    }
+                    for x in runs
+                ],
+            }
+        )
         results.append(r0)
-        mark = {"PASS": "PASS", "FAIL": "FAIL", "FLAKY": "FLAK", "ERROR": "ERR "}[status]
+        mark = {"PASS": "PASS", "FAIL": "FAIL", "FLAKY": "FLAK", "ERROR": "ERR "}[
+            status
+        ]
         rate = f"{npass_runs}/{n}" if n > 1 else ""
         print(f"  [{mark}] {r0['scope']:7} {r0['id']:24} {rate:6} {r0['detail']}")
 
@@ -232,12 +291,16 @@ def main() -> int:
     nfail = sum(1 for r in results if r["status"] == "FAIL")
     nflaky = sum(1 for r in results if r["status"] == "FLAKY")
     nerr = sum(1 for r in results if r["status"] == "ERROR")
-    print(f"\n{npass}/{len(results)} passed"
-          + (f", {nflaky} flaky" if nflaky else "")
-          + (f", {nfail} failed" if nfail else "")
-          + (f", {nerr} errored" if nerr else ""))
-    print("Hand-read the answers of anything flagged; template echoes and quoted "
-          "counter-examples can masquerade as hits in both directions.")
+    print(
+        f"\n{npass}/{len(results)} passed"
+        + (f", {nflaky} flaky" if nflaky else "")
+        + (f", {nfail} failed" if nfail else "")
+        + (f", {nerr} errored" if nerr else "")
+    )
+    print(
+        "Hand-read the answers of anything flagged; template echoes and quoted "
+        "counter-examples can masquerade as hits in both directions."
+    )
 
     if args.json_out:
         payload = {
@@ -246,7 +309,10 @@ def main() -> int:
             "cwd": args.cwd or os.getcwd(),
             "config_dir": args.config_dir,
             "repeat": args.repeat,
-            "passed": npass, "flaky": nflaky, "failed": nfail, "errored": nerr,
+            "passed": npass,
+            "flaky": nflaky,
+            "failed": nfail,
+            "errored": nerr,
             "results": results,
         }
         with open(args.json_out, "w", encoding="utf-8") as fh:

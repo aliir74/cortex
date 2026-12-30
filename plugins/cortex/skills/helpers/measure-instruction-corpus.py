@@ -29,11 +29,15 @@ instruction files and about 2.7 for description prose, versus the naive 4.
 Always prefer the /context readings when you have them.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from typing import TypedDict
 
 CHARS_PER_TOKEN_MEMORY = 2.5
 CHARS_PER_TOKEN_LISTING = 2.7
@@ -45,10 +49,65 @@ CLAUDE_MD_LINE_CAP = 200
 SKILL_LINE_CAP = 500
 LISTING_ENTRY_CAP = 1536
 
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".trash", ".venv", "venv", "dist", "build"}
+SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".trash",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+}
 
 
-def read(path):
+class FileStats(TypedDict):
+    """Size of one instruction file."""
+
+    path: str
+    bytes: int
+    lines: int
+    words: int
+
+
+class RuleStats(FileStats):
+    """A user rule, and whether it only loads for some paths."""
+
+    paths_scoped: bool
+
+
+class ProjectStats(FileStats):
+    """A project CLAUDE.md, and whether it is the always-loaded one."""
+
+    is_root: bool
+
+
+class SkillStats(TypedDict):
+    """Size of one skill and of its listing entry."""
+
+    name: str
+    path: str
+    bytes: int
+    lines: int
+    desc_chars: int
+    when_chars: int
+    listing_chars: int
+    reference_files: int
+
+
+# "global" is a keyword, so this one needs the functional form.
+Corpus = TypedDict(
+    "Corpus",
+    {
+        "global": list[FileStats],
+        "user_rules": list[RuleStats],
+        "project_claude_md": list[ProjectStats],
+        "skills": list[SkillStats],
+    },
+)
+
+
+def read(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as fh:
             return fh.read()
@@ -56,7 +115,7 @@ def read(path):
         return None
 
 
-def stats(path):
+def stats(path: str) -> FileStats | None:
     body = read(path)
     if body is None:
         return None
@@ -68,7 +127,7 @@ def stats(path):
     }
 
 
-def frontmatter_field(body, field):
+def frontmatter_field(body: str, field: str) -> str | None:
     """Return a top-level single-line frontmatter scalar, or None."""
     if not body.startswith("---"):
         return None
@@ -77,18 +136,18 @@ def frontmatter_field(body, field):
         return None
     for line in body[3:end].splitlines():
         if line.startswith(field + ":"):
-            return line[len(field) + 1:].strip()
+            return line[len(field) + 1 :].strip()
     return None
 
 
-def walk(root, name):
+def walk(root: str, name: str) -> Iterator[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         if name in filenames:
             yield os.path.join(dirpath, name)
 
 
-def imports(path):
+def imports(path: str) -> list[str]:
     """@-imports in a CLAUDE.md that resolve to existing files."""
     body = read(path) or ""
     base = os.path.dirname(path)
@@ -102,8 +161,13 @@ def imports(path):
     return out
 
 
-def collect(skills_dirs, project_root):
-    out = {"global": [], "user_rules": [], "project_claude_md": [], "skills": []}
+def collect(skills_dirs: list[str], project_root: str) -> Corpus:
+    out: Corpus = {
+        "global": [],
+        "user_rules": [],
+        "project_claude_md": [],
+        "skills": [],
+    }
 
     user_md = os.path.join(CLAUDE, "CLAUDE.md")
     if os.path.isfile(user_md):
@@ -118,16 +182,24 @@ def collect(skills_dirs, project_root):
             if f.endswith(".md"):
                 s = stats(os.path.join(rules, f))
                 if s:
-                    s["paths_scoped"] = frontmatter_field(read(s["path"]), "paths") is not None
-                    out["user_rules"].append(s)
+                    scoped = (
+                        frontmatter_field(read(s["path"]) or "", "paths") is not None
+                    )
+                    out["user_rules"].append({**s, "paths_scoped": scoped})
 
-    if project_root and os.path.isdir(project_root) and os.path.realpath(project_root) != os.path.realpath(HOME):
+    if (
+        project_root
+        and os.path.isdir(project_root)
+        and os.path.realpath(project_root) != os.path.realpath(HOME)
+    ):
         for p in sorted(walk(project_root, "CLAUDE.md")):
             s = stats(p)
             if not s:
                 continue
-            s["is_root"] = os.path.dirname(os.path.realpath(p)) == os.path.realpath(project_root)
-            out["project_claude_md"].append(s)
+            is_root = os.path.dirname(os.path.realpath(p)) == os.path.realpath(
+                project_root
+            )
+            out["project_claude_md"].append({**s, "is_root": is_root})
 
     seen = set()
     for root in skills_dirs:
@@ -147,37 +219,41 @@ def collect(skills_dirs, project_root):
             refs = 0
             for dp, dn, fn in os.walk(os.path.dirname(p)):
                 dn[:] = [d for d in dn if d not in SKIP_DIRS]
-                refs += sum(1 for f in fn if f.endswith((".md", ".txt")) and f != "SKILL.md")
-            out["skills"].append({
-                "name": name,
-                "path": p,
-                "bytes": len(body.encode("utf-8")),
-                "lines": body.count("\n") + 1,
-                "desc_chars": len(desc),
-                "when_chars": len(when),
-                "listing_chars": len(name) + len(desc) + len(when),
-                "reference_files": refs,
-            })
+                refs += sum(
+                    1 for f in fn if f.endswith((".md", ".txt")) and f != "SKILL.md"
+                )
+            out["skills"].append(
+                {
+                    "name": name,
+                    "path": p,
+                    "bytes": len(body.encode("utf-8")),
+                    "lines": body.count("\n") + 1,
+                    "desc_chars": len(desc),
+                    "when_chars": len(when),
+                    "listing_chars": len(name) + len(desc) + len(when),
+                    "reference_files": refs,
+                }
+            )
     return out
 
 
-def violations(data):
-    v = []
-    for s in data["global"] + data["project_claude_md"]:
+def violations(data: Corpus) -> list[tuple[str, str, int | None]]:
+    v: list[tuple[str, str, int | None]] = []
+    for s in [*data["global"], *data["project_claude_md"]]:
         if s["lines"] > CLAUDE_MD_LINE_CAP:
             v.append(("claude_md_over_200", s["path"], s["lines"]))
-    for s in data["skills"]:
-        if s["lines"] > SKILL_LINE_CAP:
-            v.append(("skill_over_500", s["path"], s["lines"]))
-        if s["listing_chars"] > LISTING_ENTRY_CAP:
-            v.append(("listing_entry_over_1536", s["name"], s["listing_chars"]))
-    for s in data["user_rules"]:
-        if not s["paths_scoped"]:
-            v.append(("rule_not_path_scoped", s["path"], None))
+    for skill in data["skills"]:
+        if skill["lines"] > SKILL_LINE_CAP:
+            v.append(("skill_over_500", skill["path"], skill["lines"]))
+        if skill["listing_chars"] > LISTING_ENTRY_CAP:
+            v.append(("listing_entry_over_1536", skill["name"], skill["listing_chars"]))
+    for rule in data["user_rules"]:
+        if not rule["paths_scoped"]:
+            v.append(("rule_not_path_scoped", rule["path"], None))
     return v
 
 
-def totals(data):
+def totals(data: Corpus) -> dict[str, int]:
     always = sum(s["bytes"] for s in data["global"])
     always += sum(s["bytes"] for s in data["project_claude_md"] if s.get("is_root"))
     listing = sum(s["listing_chars"] for s in data["skills"])
@@ -187,17 +263,19 @@ def totals(data):
         "skill_listing_chars": listing,
         "skill_listing_est_tokens": int(listing / CHARS_PER_TOKEN_LISTING),
         "skill_count": len(data["skills"]),
-        "skills_with_reference_files": sum(1 for s in data["skills"] if s["reference_files"]),
+        "skills_with_reference_files": sum(
+            1 for s in data["skills"] if s["reference_files"]
+        ),
         "combined_est_tokens": int(always / CHARS_PER_TOKEN_MEMORY)
-                              + int(listing / CHARS_PER_TOKEN_LISTING),
+        + int(listing / CHARS_PER_TOKEN_LISTING),
     }
 
 
-def short(path):
-    return path.replace(HOME, "~", 1) if isinstance(path, str) else path
+def short(path: str) -> str:
+    return path.replace(HOME, "~", 1)
 
 
-def human(data):
+def human(data: Corpus) -> None:
     t = totals(data)
     print("=" * 74)
     print("ALWAYS-LOADED BASELINE")
@@ -206,22 +284,34 @@ def human(data):
         print(f"  {s['bytes']:>7}b {s['lines']:>4}L  {short(s['path'])}")
     for s in data["project_claude_md"]:
         if s.get("is_root"):
-            print(f"  {s['bytes']:>7}b {s['lines']:>4}L  {short(s['path'])}  (project root)")
-    print(f"\n  always-loaded files : {t['always_loaded_bytes']:>7} bytes "
-          f"(~{t['always_loaded_est_tokens']:,} tok)")
-    print(f"  skill listing (RAW) : {t['skill_listing_chars']:>7} chars "
-          f"(~{t['skill_listing_est_tokens']:,} tok) across {t['skill_count']} skills")
-    print(f"  COMBINED            : ~{t['combined_est_tokens']:,} tokens per session (estimate)")
-    print("  NOTE: the listing figure is RAW: skillOverrides are NOT applied and only the")
+            print(
+                f"  {s['bytes']:>7}b {s['lines']:>4}L  {short(s['path'])}  (project root)"
+            )
+    print(
+        f"\n  always-loaded files : {t['always_loaded_bytes']:>7} bytes "
+        f"(~{t['always_loaded_est_tokens']:,} tok)"
+    )
+    print(
+        f"  skill listing (RAW) : {t['skill_listing_chars']:>7} chars "
+        f"(~{t['skill_listing_est_tokens']:,} tok) across {t['skill_count']} skills"
+    )
+    print(
+        f"  COMBINED            : ~{t['combined_est_tokens']:,} tokens per session (estimate)"
+    )
+    print(
+        "  NOTE: the listing figure is RAW: skillOverrides are NOT applied and only the"
+    )
     print("        --skills-dir directories are counted. /context is authoritative.")
-    print(f"  skills w/ reference files: {t['skills_with_reference_files']}/{t['skill_count']}")
+    print(
+        f"  skills w/ reference files: {t['skills_with_reference_files']}/{t['skill_count']}"
+    )
 
     on_demand = [s for s in data["project_claude_md"] if not s.get("is_root")]
     if on_demand or data["user_rules"]:
         print("\n" + "=" * 74)
         print("ON-DEMAND INSTRUCTION FILES")
         print("=" * 74)
-        for s in on_demand + data["user_rules"]:
+        for s in [*on_demand, *data["user_rules"]]:
             print(f"  {s['bytes']:>7}b {s['lines']:>4}L  {short(s['path'])}")
 
     print("\n" + "=" * 74)
@@ -245,22 +335,39 @@ def human(data):
     print()
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--json", action="store_true", help="print a machine-readable snapshot")
-    ap.add_argument("--skills-dir", action="append", default=None,
-                    help="skills directory to measure (repeatable; default ~/.claude/skills)")
-    ap.add_argument("--project-root", default=os.getcwd(),
-                    help="project whose CLAUDE.md files to measure (default: cwd)")
+def main() -> int:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument(
+        "--json", action="store_true", help="print a machine-readable snapshot"
+    )
+    ap.add_argument(
+        "--skills-dir",
+        action="append",
+        default=None,
+        help="skills directory to measure (repeatable; default ~/.claude/skills)",
+    )
+    ap.add_argument(
+        "--project-root",
+        default=os.getcwd(),
+        help="project whose CLAUDE.md files to measure (default: cwd)",
+    )
     args = ap.parse_args()
 
-    skills_dirs = [os.path.expanduser(d) for d in (args.skills_dir or [os.path.join(CLAUDE, "skills")])]
+    skills_dirs = [
+        os.path.expanduser(d)
+        for d in (args.skills_dir or [os.path.join(CLAUDE, "skills")])
+    ]
     data = collect(skills_dirs, os.path.expanduser(args.project_root))
     if args.json:
-        json.dump({"totals": totals(data),
-                   "violations": [list(v) for v in violations(data)],
-                   "data": data},
-                  sys.stdout, indent=2)
+        json.dump(
+            {
+                "totals": totals(data),
+                "violations": [list(v) for v in violations(data)],
+                "data": data,
+            },
+            sys.stdout,
+            indent=2,
+        )
         print()
     else:
         human(data)

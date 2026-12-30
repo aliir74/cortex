@@ -28,6 +28,8 @@ Writes only if the frontmatter parses before and after. Prints old/new lengths.
 Stdlib only.
 """
 
+from __future__ import annotations
+
 import os
 import sys
 
@@ -38,7 +40,7 @@ DEFAULT_SKILLS = os.path.expanduser("~/.claude/skills")
 BLOCK_INDICATORS = (">", "|", ">-", "|-", ">+", "|+", "")
 
 
-def resolve(skill, skills_dir):
+def resolve(skill: str, skills_dir: str) -> str:
     cand = os.path.expanduser(skill)
     if os.path.isfile(cand):
         return cand
@@ -50,12 +52,13 @@ def resolve(skill, skills_dir):
     raise SystemExit(f"no SKILL.md for {skill!r} (looked in {skills_dir})")
 
 
-def load(skill, skills_dir):
+def load(skill: str, skills_dir: str) -> tuple[str, str]:
     p = resolve(skill, skills_dir)
-    return p, open(p, encoding="utf-8").read()
+    with open(p, encoding="utf-8") as fh:
+        return p, fh.read()
 
 
-def bounds(body):
+def bounds(body: str) -> tuple[int, int]:
     if not body.startswith("---"):
         raise SystemExit("file does not start with frontmatter")
     end = body.find("\n---", 3)
@@ -64,7 +67,7 @@ def bounds(body):
     return 3, end
 
 
-def find_desc(body):
+def find_desc(body: str) -> tuple[int, int, str] | None:
     """Return (start, end, value) spanning the whole description, or None.
 
     `end` is exclusive of the trailing newline. For a block scalar the span covers
@@ -100,7 +103,7 @@ def find_desc(body):
     return None
 
 
-def replace(body, new):
+def replace(body: str, new: str) -> tuple[str, str]:
     """Return the rewritten body, or raise SystemExit with the reason."""
     found = find_desc(body)
     if not found:
@@ -145,7 +148,7 @@ SELF_TEST_CASES = [
 ]
 
 
-def self_test():
+def self_test() -> int:
     failures = 0
     for label, body, expected in SELF_TEST_CASES:
         found = find_desc(body)
@@ -156,9 +159,9 @@ def self_test():
             continue
 
         out, _ = replace(body, "NEW VALUE")
-        reparsed = find_desc(out)[2]
-        if reparsed != "NEW VALUE":
-            print(f"  FAIL write [{label}]: re-parsed {reparsed!r}")
+        written = find_desc(out)
+        if written is None or written[2] != "NEW VALUE":
+            print(f"  FAIL write [{label}]: re-parsed {written!r}")
             failures += 1
             continue
         # No orphaned continuation lines may survive between the new value and
@@ -178,7 +181,7 @@ def self_test():
     return 1 if failures else 0
 
 
-def main():
+def main() -> int:
     argv = sys.argv[1:]
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -213,7 +216,8 @@ def main():
     except SystemExit as exc:
         raise SystemExit(f"{skill}: {exc}")
 
-    open(p, "w", encoding="utf-8").write(out)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(out)
     print(f"{skill}: {len(old)} -> {len(new)} chars")
     return 0
 

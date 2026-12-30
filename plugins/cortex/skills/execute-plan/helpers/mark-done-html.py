@@ -10,11 +10,12 @@ Flips the first matching pending step to done in an HTML plan:
 Errors on zero or multiple matches (matches the markdown helper's contract).
 """
 
+from __future__ import annotations
+
 import html as html_mod
 import pathlib
 import re
 import sys
-
 
 STEP_RE = re.compile(
     r'(<li class="step" data-status=")pending("[^>]*>\s*'
@@ -42,7 +43,7 @@ def main() -> None:
     text = plan_path.read_text()
     needle_norm = needle.replace("`", "").lower()
 
-    matches: list[tuple[int, re.Match]] = []
+    matches: list[tuple[int, re.Match[str]]] = []
     for m in STEP_RE.finditer(text):
         step_text = strip_tags(m.group(4)).lower()
         if needle_norm in step_text:
@@ -62,7 +63,7 @@ def main() -> None:
 
     _, m = matches[0]
     replaced = m.group(1) + "done" + m.group(2) + " checked" + m.group(3)
-    text = text[: m.start()] + replaced + text[m.end():]
+    text = text[: m.start()] + replaced + text[m.end() :]
 
     # Recompute task & hero status.
     text = recompute_task_status(text)
@@ -80,7 +81,7 @@ def recompute_task_status(text: str) -> str:
         re.DOTALL,
     )
 
-    def fix(m: re.Match) -> str:
+    def fix(m: re.Match[str]) -> str:
         body = m.group(4)
         pending = re.search(r'data-status="pending"', body)
         new_status = "pending" if pending else "done"
@@ -95,14 +96,20 @@ def recompute_hero_status(text: str) -> str:
     any_pending = bool(re.search(r'<li class="step" data-status="pending"', text))
     any_done = bool(re.search(r'<li class="step" data-status="done"', text))
 
-    hero_re = re.compile(r'(<header class="hero" data-status=")(planning|in_progress|done)(")')
+    hero_re = re.compile(
+        r'(<header class="hero" data-status=")(planning|in_progress|done)(")'
+    )
 
     if not any_pending and any_done:
         return hero_re.sub(lambda m: m.group(1) + "done" + m.group(3), text)
     if any_done:
         # bump planning → in_progress
         return hero_re.sub(
-            lambda m: m.group(1) + ("in_progress" if m.group(2) == "planning" else m.group(2)) + m.group(3),
+            lambda m: (
+                m.group(1)
+                + ("in_progress" if m.group(2) == "planning" else m.group(2))
+                + m.group(3)
+            ),
             text,
         )
     return text

@@ -1,0 +1,43 @@
+[project]
+name = "repository-checks"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "coverage",
+    "exa-py==2.16.0", # keep equal to the pin in skills/exa-cli/exa
+    "pytest",
+    "pytest-cov",
+    "pytest-xdist",
+    "pyyaml",
+    "ruff",
+    "shellcheck-py",
+    "tree-sitter",
+    "tree-sitter-bash",
+    "ty",
+]
+
+# The plugin runs on the user's own python3. README.md documents 3.9 as the floor,
+# so lint and types target 3.9 while the tools themselves run on 3.12.
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+extend-select = ["ANN"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "-p", "no:cacheprovider"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["plugins"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_empty = false
+include_namespace_packages = true
+exclude_lines = []
+partial_branches = []

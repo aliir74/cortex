@@ -50,6 +50,7 @@ import json
 import pathlib
 import re
 import sys
+from typing import Any
 
 TPL_DIR = pathlib.Path(__file__).resolve().parent.parent / "templates"
 
@@ -93,11 +94,11 @@ def render_step(text: str) -> str:
         '        <li class="step" data-status="pending">\n'
         '          <input type="checkbox" />\n'
         f'          <span class="step-text">{rendered}</span>\n'
-        '        </li>'
+        "        </li>"
     )
 
 
-def render_notes(notes: dict | None) -> tuple[str, str]:
+def render_notes(notes: dict[str, Any] | None) -> tuple[str, str]:
     """Returns (notes_block_html, has_notes_class).
 
     has_notes_class is " with-notes" or "" so the task-grid switches to a two-column layout.
@@ -130,7 +131,7 @@ def render_notes(notes: dict | None) -> tuple[str, str]:
     return "\n".join(parts), " with-notes"
 
 
-def render_compare(compare: dict | None) -> str:
+def render_compare(compare: dict[str, Any] | None) -> str:
     """Render a before/after pair as a single unified git-style diff card.
 
     Input shape stays compatible with prior plans:
@@ -166,21 +167,19 @@ def render_compare(compare: dict | None) -> str:
         spans.append(f'<span class="{cls}">{body}</span>')
 
     header_left = esc(file_label) if file_label else "Diff"
-    header_right = (
-        f"{esc(lang_label)} · unified diff" if lang_label else "unified diff"
-    )
+    header_right = f"{esc(lang_label)} · unified diff" if lang_label else "unified diff"
     return (
         '      <div class="diff-card">\n'
         '        <div class="diff-card-header">\n'
         f'          <span class="diff-file">{header_left}</span>\n'
-        f'          <span>{header_right}</span>\n'
-        '        </div>\n'
+        f"          <span>{header_right}</span>\n"
+        "        </div>\n"
         f'        <pre class="diff"><code>{"".join(spans)}</code></pre>\n'
-        '      </div>'
+        "      </div>"
     )
 
 
-def render_task(task: dict) -> str:
+def render_task(task: dict[str, Any]) -> str:
     tpl = (TPL_DIR / "task-template.html").read_text()
     steps_html = "\n".join(render_step(s) for s in task.get("steps", []))
     notes_block, has_notes_class = render_notes(task.get("notes"))
@@ -196,7 +195,7 @@ def render_task(task: dict) -> str:
     )
 
 
-def render_phase(num: int, phase: dict) -> str:
+def render_phase(num: int, phase: dict[str, Any]) -> str:
     tpl = (TPL_DIR / "phase-template.html").read_text()
     tasks_html = "\n".join(render_task(t) for t in phase.get("tasks", []))
     return (
@@ -206,7 +205,7 @@ def render_phase(num: int, phase: dict) -> str:
     )
 
 
-def render_architecture_diagram(diagram: dict | None) -> str:
+def render_architecture_diagram(diagram: dict[str, Any] | None) -> str:
     if not diagram:
         return ""
     svg = diagram.get("svg", "").strip()
@@ -215,7 +214,7 @@ def render_architecture_diagram(diagram: dict | None) -> str:
     return f'<section class="architecture-diagram">{svg}</section>'
 
 
-def render_diagrams(diagrams: list[dict]) -> str:
+def render_diagrams(diagrams: list[dict[str, Any]]) -> str:
     if not diagrams:
         return ""
     blocks = ['<section class="diagrams section"><h2>Diagrams</h2>']
@@ -225,7 +224,7 @@ def render_diagrams(diagrams: list[dict]) -> str:
             blocks.append(f'  <p class="caption">{cap}</p>')
         svg = d.get("svg", "").strip()
         if svg:
-            blocks.append(f'  {svg}')
+            blocks.append(f"  {svg}")
     blocks.append("</section>")
     return "\n".join(blocks)
 

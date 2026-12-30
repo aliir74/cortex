@@ -2,7 +2,7 @@
 name: codex-ask
 description: Use when user wants a second opinion from Codex/GPT, wants to ask Codex a question, pass custom context to Codex, or says "ask codex", "codex opinion", "run codex", "second opinion", "/codex-ask"
 disable-model-invocation: true
-argument-hint: [--files file1,file2] [--write] [--model name] <prompt>
+argument-hint: "[--files file1,file2] [--write] [--model name] <prompt>"
 ---
 
 # Codex Ask

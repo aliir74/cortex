@@ -37,12 +37,13 @@ import json
 import os
 import re
 import sys
+from typing import TypedDict
 
 DEFAULT_DIR = os.path.expanduser("~/.claude/skills")
 
 TRIGGER = re.compile(
     r"\bUse when\b|\bUse for\b|\bUse this (?:before|when)\b|\bTriggers? on\b|\bTriggers include\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 # Third-person action verbs. A pile of these BEFORE any trigger phrase means the
@@ -56,25 +57,37 @@ ACTION = re.compile(
     r"commits?|dispatches|launches|installs?|configures?|measures?|checks?|returns?|prints?|"
     r"emits?|handles?|processes|parses?|filters?|dedups?|ranks?|selects?|applies|wires?|"
     r"attaches|uploads?|downloads?)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 DEVICES = {
-    "rationalization table": re.compile(r"\|\s*Excuse\s*\|", re.I),
-    "red flags list": re.compile(r"^#+.*red flag", re.I | re.M),
-    "iron law": re.compile(r"iron law", re.I),
-    "announce at start": re.compile(r"announce", re.I),
-    "common mistakes": re.compile(r"^#+.*common (mistake|rationaliz)", re.I | re.M),
-    "quick reference": re.compile(r"^#+.*quick ref", re.I | re.M),
+    "rationalization table": re.compile(r"\|\s*Excuse\s*\|", re.IGNORECASE),
+    "red flags list": re.compile(r"^#+.*red flag", re.IGNORECASE | re.MULTILINE),
+    "iron law": re.compile(r"iron law", re.IGNORECASE),
+    "announce at start": re.compile(r"announce", re.IGNORECASE),
+    "common mistakes": re.compile(
+        r"^#+.*common (mistake|rationaliz)", re.IGNORECASE | re.MULTILINE
+    ),
+    "quick reference": re.compile(r"^#+.*quick ref", re.IGNORECASE | re.MULTILINE),
     "flowchart": re.compile(r"digraph\s"),
-    "verification step": re.compile(r"\bverif(y|ies|ication)\b", re.I),
+    "verification step": re.compile(r"\bverif(y|ies|ication)\b", re.IGNORECASE),
     "explicit skip/not-for": re.compile(r"\bSKIP\b|\bNOT for\b|\bNever for\b"),
 }
 
 DESC_SOFT_CAP = 400
 
 
-def split_frontmatter(text):
+class Corpus(TypedDict):
+    """What one skills directory looks like."""
+
+    dir: str
+    count: int
+    integrity: list[tuple[str, str]]
+    shape: list[tuple[str, list[str], str]]
+    coverage: dict[str, int]
+
+
+def split_frontmatter(text: str) -> tuple[str | None, str]:
     """Return (frontmatter, body) or (None, text) when there is no frontmatter."""
     if not text.startswith("---\n"):
         return None, text
@@ -85,9 +98,9 @@ def split_frontmatter(text):
     return text[4 : end + 1], text[end + 5 :]
 
 
-def read_description(frontmatter):
+def read_description(frontmatter: str) -> str | None:
     """Handle both a single-line description and a YAML block scalar."""
-    m = re.search(r"^description:[ \t]*(.*)$", frontmatter, re.M)
+    m = re.search(r"^description:[ \t]*(.*)$", frontmatter, re.MULTILINE)
     if not m:
         return None
     first = m.group(1).strip()
@@ -104,21 +117,23 @@ def read_description(frontmatter):
     return " ".join(lines) if lines else None
 
 
-def scan(directory):
+def scan(directory: str) -> Corpus:
     directory = os.path.expanduser(directory)
     if not os.path.isdir(directory):
         raise SystemExit(f"not a directory: {directory}")
 
-    skills, integrity, shape = [], [], []
+    skills: list[str] = []
+    integrity: list[tuple[str, str]] = []
+    shape: list[tuple[str, list[str], str]] = []
     coverage = {k: 0 for k in DEVICES}
 
     for name in sorted(os.listdir(directory)):
         path = os.path.join(directory, name, "SKILL.md")
         if not os.path.isfile(path):
             continue
-        text = open(path, encoding="utf-8", errors="replace").read()
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
         frontmatter, body = split_frontmatter(text)
-        lines = text.count("\n") + 1
         skills.append(name)
 
         if frontmatter is None:
@@ -126,11 +141,11 @@ def scan(directory):
             desc = None
         else:
             desc = read_description(frontmatter)
-            if not re.search(r"^name:[ \t]*\S", frontmatter, re.M):
+            if not re.search(r"^name:[ \t]*\S", frontmatter, re.MULTILINE):
                 integrity.append((name, "missing `name:`"))
-            if re.search(r"^title:[ \t]*\S", frontmatter, re.M):
+            if re.search(r"^title:[ \t]*\S", frontmatter, re.MULTILINE):
                 integrity.append((name, "uses `title:`; the spec field is `name:`"))
-            if re.search(r"^triggers:[ \t]*\S", frontmatter, re.M):
+            if re.search(r"^triggers:[ \t]*\S", frontmatter, re.MULTILINE):
                 integrity.append(
                     (name, "trigger phrases in a `triggers:` field the loader ignores")
                 )
@@ -164,12 +179,12 @@ def scan(directory):
     }
 
 
-def bar(n, total, width=28):
+def bar(n: int, total: int, width: int = 28) -> str:
     filled = 0 if not total else round(width * n / total)
     return "#" * filled + "." * (width - filled)
 
 
-def report(result, compare=None):
+def report(result: Corpus, compare: Corpus | None = None) -> None:
     print("=" * 74)
     print(f"CORPUS: {result['dir']}  ({result['count']} skills)")
     print("=" * 74)
@@ -196,7 +211,7 @@ def report(result, compare=None):
         if compare:
             m = compare["coverage"].get(key, 0)
             ct = compare["count"] or 1
-            line += f"   | shared: {m:3d}/{compare['count']} ({100*m//ct:3d}%)"
+            line += f"   | shared: {m:3d}/{compare['count']} ({100 * m // ct:3d}%)"
         print(line)
 
     if compare:
@@ -214,21 +229,33 @@ def report(result, compare=None):
             print("  none above the 25-point threshold")
         for delta, key, mine, theirs in sorted(gaps, reverse=True):
             print(
-                f"  {key:24s} yours {100*mine:3.0f}%  theirs {100*theirs:3.0f}%"
-                f"   (+{100*delta:.0f} points)"
+                f"  {key:24s} yours {100 * mine:3.0f}%  theirs {100 * theirs:3.0f}%"
+                f"   (+{100 * delta:.0f} points)"
             )
-        print("\nSkill names present in both (compare content, do not assume you lack it):")
-        a = {n for n in os.listdir(result["dir"]) if os.path.isdir(os.path.join(result["dir"], n))}
-        b = {n for n in os.listdir(compare["dir"]) if os.path.isdir(os.path.join(compare["dir"], n))}
+        print(
+            "\nSkill names present in both (compare content, do not assume you lack it):"
+        )
+        a = {
+            n
+            for n in os.listdir(result["dir"])
+            if os.path.isdir(os.path.join(result["dir"], n))
+        }
+        b = {
+            n
+            for n in os.listdir(compare["dir"])
+            if os.path.isdir(os.path.join(compare["dir"], n))
+        }
         both = sorted(a & b)
         print("  " + (", ".join(both) if both else "no name overlap"))
 
 
-def main():
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default=DEFAULT_DIR, help="skills directory to audit")
     ap.add_argument("--compare", help="a shared skillset directory to compare against")
-    ap.add_argument("--json", dest="json_out", help="also write machine-readable results")
+    ap.add_argument(
+        "--json", dest="json_out", help="also write machine-readable results"
+    )
     args = ap.parse_args()
 
     result = scan(args.dir)
